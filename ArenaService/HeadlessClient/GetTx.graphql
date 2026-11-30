@@ -1,6 +1,7 @@
 query GetTx($txId: TxId!) {
   transaction {
     getTx(txId: $txId) {
+      signer
       actions {
         raw
       }
