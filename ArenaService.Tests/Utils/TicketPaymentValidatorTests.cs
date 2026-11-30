@@ -1,5 +1,6 @@
 using ArenaService.ActionValues;
 using ArenaService.Services;
+using ArenaService.Shared.Extensions;
 using ArenaService.Utils;
 using Bencodex;
 using Libplanet.Crypto;
@@ -28,14 +29,21 @@ public class TicketPaymentValidatorTests
     );
 
     private readonly Address _agent = new PrivateKey().Address;
+    private readonly Address _avatar;
+
+    public TicketPaymentValidatorTests()
+    {
+        _avatar = _agent.Derive("avatar-state-1");
+    }
 
     private TransferAssetsActionValue Transfer(
         FungibleAssetValue amount,
+        Address? sender = null,
         Address? recipient = null
     ) =>
         new()
         {
-            Sender = _agent,
+            Sender = sender ?? _agent,
             Recipient = recipient ?? Recipient,
             Amount = amount,
         };
@@ -43,10 +51,14 @@ public class TicketPaymentValidatorTests
     private TicketPaymentValidationResult Validate(
         TransferAssetsActionValue transfer,
         Currency goldCurrency,
-        decimal requiredAmount
+        decimal requiredAmount,
+        Address? signer = null,
+        Address? avatar = null
     ) =>
         TicketPaymentValidator.Validate(
             transfer,
+            signer ?? _agent,
+            avatar ?? _avatar,
             Recipient,
             goldCurrency,
             requiredAmount
@@ -172,6 +184,47 @@ public class TicketPaymentValidatorTests
             TicketPaymentValidationResult.InvalidRecipient,
             Validate(transfer, OdinNcg, 1m)
         );
+    }
+
+    [Fact]
+    public void Rejects_TxSignedByAnotherAgent()
+    {
+        // Someone else's valid payment tx must not buy tickets for this avatar.
+        var otherAgent = new PrivateKey().Address;
+        var transfer = Transfer(FungibleAssetValue.Parse(OdinNcg, "1"), sender: otherAgent);
+
+        Assert.Equal(
+            TicketPaymentValidationResult.InvalidSender,
+            Validate(transfer, OdinNcg, 1m, signer: otherAgent)
+        );
+    }
+
+    [Fact]
+    public void Rejects_TransferSenderDifferentFromSigner()
+    {
+        var transfer = Transfer(
+            FungibleAssetValue.Parse(OdinNcg, "1"),
+            sender: new PrivateKey().Address
+        );
+
+        Assert.Equal(
+            TicketPaymentValidationResult.InvalidSender,
+            Validate(transfer, OdinNcg, 1m)
+        );
+    }
+
+    [Fact]
+    public void Accepts_AnyAvatarSlotOfSigner()
+    {
+        var transfer = Transfer(FungibleAssetValue.Parse(OdinNcg, "1"));
+
+        foreach (var slot in new[] { 0, 1, 2 })
+        {
+            Assert.Equal(
+                TicketPaymentValidationResult.Valid,
+                Validate(transfer, OdinNcg, 1m, avatar: _agent.Derive($"avatar-state-{slot}"))
+            );
+        }
     }
 
     [Fact]

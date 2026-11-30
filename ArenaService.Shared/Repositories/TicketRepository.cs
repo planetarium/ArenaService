@@ -293,7 +293,11 @@ public class TicketRepository : ITicketRepository
     )
     {
         return await _context.BattleTicketPurchaseLogs.FirstOrDefaultAsync(btpl =>
-            btpl.TxId == txId && (purchaseLogId == null || btpl.Id != purchaseLogId)
+            btpl.TxId == txId
+            && (purchaseLogId == null || btpl.Id != purchaseLogId)
+            // A claim rejected because the tx was signed by someone else must not block
+            // the real payer from claiming the same tx.
+            && btpl.PurchaseStatus != PurchaseStatus.INVALID_SENDER
         );
     }
 
@@ -303,7 +307,11 @@ public class TicketRepository : ITicketRepository
     )
     {
         return await _context.RefreshTicketPurchaseLogs.FirstOrDefaultAsync(rtpl =>
-            rtpl.TxId == txId && (purchaseLogId == null || rtpl.Id != purchaseLogId)
+            rtpl.TxId == txId
+            && (purchaseLogId == null || rtpl.Id != purchaseLogId)
+            // A claim rejected because the tx was signed by someone else must not block
+            // the real payer from claiming the same tx.
+            && rtpl.PurchaseStatus != PurchaseStatus.INVALID_SENDER
         );
     }
 

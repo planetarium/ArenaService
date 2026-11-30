@@ -9,6 +9,7 @@ public enum TicketPaymentValidationResult
 {
     Valid,
     InvalidRecipient,
+    InvalidSender,
     InvalidCurrency,
     InsufficientPayment,
 }
@@ -19,12 +20,16 @@ public static class TicketPaymentValidator
     /// Validates that a transfer action pays for a ticket purchase.
     /// </summary>
     /// <param name="transfer">The transfer_asset action found in the purchase tx.</param>
+    /// <param name="txSigner">The signer of the purchase tx.</param>
+    /// <param name="purchaserAvatarAddress">The avatar that requested the purchase.</param>
     /// <param name="recipientAddress">The ops address that must receive the payment.</param>
     /// <param name="goldCurrency">The planet's gold currency (NCG) read from chain state.</param>
     /// <param name="requiredAmount">The ticket price in major units of
     /// <paramref name="goldCurrency"/>.</param>
     public static TicketPaymentValidationResult Validate(
         TransferAssetsActionValue transfer,
+        Address txSigner,
+        Address purchaserAvatarAddress,
         Address recipientAddress,
         Currency goldCurrency,
         decimal requiredAmount
@@ -33,6 +38,16 @@ public static class TicketPaymentValidator
         if (transfer.Recipient != recipientAddress)
         {
             return TicketPaymentValidationResult.InvalidRecipient;
+        }
+
+        // The payment must come from the agent that owns the purchasing avatar, so a tx id
+        // signed by someone else cannot be redeemed for this avatar.
+        if (
+            transfer.Sender != txSigner
+            || !AvatarAddressValidator.CheckSignerContainsAvatar(txSigner, purchaserAvatarAddress)
+        )
+        {
+            return TicketPaymentValidationResult.InvalidSender;
         }
 
         // Currency equality compares ticker, decimal places, minters and supply settings,

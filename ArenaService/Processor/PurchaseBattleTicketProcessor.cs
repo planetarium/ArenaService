@@ -173,7 +173,9 @@ public class PurchaseBattleTicketProcessor
             },
             async successResponse =>
             {
-                var taActionValue = await FetchAndSearchTransferAssetAction(purchaseLog.TxId);
+                var (taActionValue, txSigner) = await FetchAndSearchTransferAssetAction(
+                    purchaseLog.TxId
+                );
 
                 if (taActionValue is null)
                 {
@@ -196,6 +198,8 @@ public class PurchaseBattleTicketProcessor
                 var goldCurrency = await _goldCurrencyProvider.GetGoldCurrencyAsync();
                 var validation = TicketPaymentValidator.Validate(
                     taActionValue,
+                    txSigner,
+                    purchaseLog.AvatarAddress,
                     _recipientAddress,
                     goldCurrency,
                     requiredAmount
@@ -219,6 +223,17 @@ public class PurchaseBattleTicketProcessor
                             }
                         );
                         processResult = $"{taActionValue.Recipient} is not ops address";
+                        return;
+                    case TicketPaymentValidationResult.InvalidSender:
+                        await _ticketRepo.UpdateBattleTicketPurchaseLog(
+                            purchaseLog,
+                            btpl =>
+                            {
+                                btpl.PurchaseStatus = PurchaseStatus.INVALID_SENDER;
+                            }
+                        );
+                        processResult =
+                            $"Tx signer {txSigner} (sender {taActionValue.Sender}) does not own avatar {purchaseLog.AvatarAddress}";
                         return;
                     case TicketPaymentValidationResult.InvalidCurrency:
                     case TicketPaymentValidationResult.InsufficientPayment:
@@ -261,7 +276,10 @@ public class PurchaseBattleTicketProcessor
         return processResult;
     }
 
-    private async Task<TransferAssetsActionValue?> FetchAndSearchTransferAssetAction(TxId txId)
+    private async Task<(
+        TransferAssetsActionValue? ActionValue,
+        Address Signer
+    )> FetchAndSearchTransferAssetAction(TxId txId)
     {
         var txResponse = await RetryUtility.RetryAsync(
             async () =>
@@ -285,13 +303,16 @@ public class PurchaseBattleTicketProcessor
             }
         );
 
-        foreach (var actionResponse in txResponse!.Data!.Transaction.GetTx!.Actions)
+        var tx = txResponse!.Data!.Transaction.GetTx!;
+        var signer = new Address(tx.Signer);
+
+        foreach (var actionResponse in tx.Actions)
         {
             var action = Codec.Decode(Convert.FromHexString(actionResponse!.Raw));
 
             if (TransferAssetsActionParser.TryParseActionPayload(action, out var taActionValue))
             {
-                return taActionValue;
+                return (taActionValue, signer);
             }
             else
             {
@@ -299,7 +320,7 @@ public class PurchaseBattleTicketProcessor
             }
         }
 
-        return null;
+        return (null, signer);
     }
 
     private async Task<bool> ValidateUsedTxId(TxId txId, int purchaseLogId)
