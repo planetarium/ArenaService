@@ -58,10 +58,25 @@ public interface ITicketRepository
 
     Task<BattleTicketPurchaseLog?> GetBattleTicketPurchaseLogById(int purchaseLogId);
     Task<RefreshTicketPurchaseLog?> GetRefreshTicketPurchaseLogById(int purchaseLogId);
-    Task<BattleTicketPurchaseLog?> GetBattleTicketPurchaseLogByTxId(TxId txId, int? purchaseLogId);
-    Task<RefreshTicketPurchaseLog?> GetRefreshTicketPurchaseLogByTxId(
+
+    /// <summary>
+    /// Returns the record of the purchase that redeemed <paramref name="txId"/>, or null if
+    /// the tx has not bought any tickets.
+    /// </summary>
+    Task<UsedTicketPurchaseTx?> GetUsedTicketPurchaseTx(TxId txId);
+
+    /// <summary>
+    /// Records that <paramref name="txId"/> bought tickets for the given purchase log, unless
+    /// it already has. Call it inside the DB transaction that grants the tickets, and grant
+    /// only when it returns true. If another transaction is recording the same tx, this waits
+    /// for it and returns false once it commits.
+    /// </summary>
+    /// <returns>True if this call recorded the tx; false if it was already used.</returns>
+    Task<bool> TryUseTicketPurchaseTx(
         TxId txId,
-        int? purchaseLogId
+        TicketPurchaseType ticketType,
+        int purchaseLogId,
+        Address avatarAddress
     );
 
     Task<BattleTicketPurchaseLog> AddBattleTicketPurchaseLog(
@@ -287,32 +302,30 @@ public class TicketRepository : ITicketRepository
         );
     }
 
-    public async Task<BattleTicketPurchaseLog?> GetBattleTicketPurchaseLogByTxId(
-        TxId txId,
-        int? purchaseLogId
-    )
+    public async Task<UsedTicketPurchaseTx?> GetUsedTicketPurchaseTx(TxId txId)
     {
-        return await _context.BattleTicketPurchaseLogs.FirstOrDefaultAsync(btpl =>
-            btpl.TxId == txId
-            && (purchaseLogId == null || btpl.Id != purchaseLogId)
-            // A claim rejected because the tx was signed by someone else must not block
-            // the real payer from claiming the same tx.
-            && btpl.PurchaseStatus != PurchaseStatus.INVALID_SENDER
-        );
+        return await _context
+            .UsedTicketPurchaseTxs.AsNoTracking()
+            .SingleOrDefaultAsync(u => u.TxId == txId);
     }
 
-    public async Task<RefreshTicketPurchaseLog?> GetRefreshTicketPurchaseLogByTxId(
+    public async Task<bool> TryUseTicketPurchaseTx(
         TxId txId,
-        int? purchaseLogId
+        TicketPurchaseType ticketType,
+        int purchaseLogId,
+        Address avatarAddress
     )
     {
-        return await _context.RefreshTicketPurchaseLogs.FirstOrDefaultAsync(rtpl =>
-            rtpl.TxId == txId
-            && (purchaseLogId == null || rtpl.Id != purchaseLogId)
-            // A claim rejected because the tx was signed by someone else must not block
-            // the real payer from claiming the same tx.
-            && rtpl.PurchaseStatus != PurchaseStatus.INVALID_SENDER
+        // ON CONFLICT DO NOTHING instead of catching a unique violation: a violation would
+        // abort the caller's transaction, while this leaves it usable and reports 0 rows.
+        var rows = await _context.Database.ExecuteSqlInterpolatedAsync(
+            $@"INSERT INTO used_ticket_purchase_txs
+                   (tx_id, ticket_type, purchase_log_id, avatar_address, created_at)
+               VALUES ({txId.ToHex().ToLower()}, {(int)ticketType}, {purchaseLogId},
+                       {avatarAddress.ToHex().ToLower()}, {DateTime.UtcNow})
+               ON CONFLICT (tx_id) DO NOTHING"
         );
+        return rows == 1;
     }
 
     public async Task<BattleTicketPurchaseLog> UpdateBattleTicketPurchaseLog(

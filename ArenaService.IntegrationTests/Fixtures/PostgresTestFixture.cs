@@ -72,6 +72,21 @@ public class PostgresTestFixture : IAsyncLifetime
         return ConnectionStringFor(name, pooling: true);
     }
 
+    /// <summary>
+    /// Creates a database with no migrations applied and returns its connection string.
+    /// </summary>
+    public async Task<string> CreateEmptyDatabaseAsync()
+    {
+        var name = $"arena_test_{Guid.NewGuid():N}";
+        lock (_databases)
+        {
+            _databases.Add(name);
+        }
+
+        await ExecuteOnServerAsync($"CREATE DATABASE \"{name}\"");
+        return ConnectionStringFor(name, pooling: true);
+    }
+
     public static DbContextOptions<ArenaDbContext> CreateOptions(string connectionString) =>
         new DbContextOptionsBuilder<ArenaDbContext>()
             .UseNpgsql(

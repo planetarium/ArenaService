@@ -30,6 +30,7 @@ public class ArenaDbContext : DbContext
     public required DbSet<RefreshTicketUsageLog> RefreshTicketUsageLogs { get; set; }
     public required DbSet<Battle> Battles { get; set; }
     public required DbSet<AvailableOpponent> AvailableOpponents { get; set; }
+    public required DbSet<UsedTicketPurchaseTx> UsedTicketPurchaseTxs { get; set; }
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -149,6 +150,16 @@ public class ArenaDbContext : DbContext
             .Entity<RefreshTicketPurchaseLog>()
             .Property(ts => ts.TxId)
             .HasConversion(new TxIdConverter());
+
+        modelBuilder
+            .Entity<UsedTicketPurchaseTx>()
+            .Property(u => u.TxId)
+            .HasConversion(new TxIdConverter());
+
+        modelBuilder
+            .Entity<UsedTicketPurchaseTx>()
+            .Property(u => u.AvatarAddress)
+            .HasConversion(new AddressConverter());
 
         modelBuilder
             .Entity<AvailableOpponent>()

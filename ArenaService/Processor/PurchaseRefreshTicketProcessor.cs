@@ -67,6 +67,16 @@ public class PurchaseRefreshTicketProcessor
             return $"Not found purchase log {purchaseLogId}";
         }
 
+        // Hangfire can run a job again, e.g. on retry or after a worker restart. Only a log
+        // that has not reached a final status is processed.
+        if (
+            purchaseLog.PurchaseStatus
+            is not (PurchaseStatus.PENDING or PurchaseStatus.TRACKING)
+        )
+        {
+            return $"Already processed: {purchaseLog.PurchaseStatus}";
+        }
+
         var season = await _seasonRepo.GetSeasonAsync(
             purchaseLog.SeasonId,
             q => q.Include(s => s.RefreshTicketPolicy)
@@ -107,18 +117,10 @@ public class PurchaseRefreshTicketProcessor
             return "NO_REMAINING_PURCHASE_COUNT";
         }
 
-        if (!await ValidateUsedTxId(purchaseLog.TxId, purchaseLogId))
-        {
-            await _ticketRepo.UpdateRefreshTicketPurchaseLog(
-                purchaseLog,
-                rtpl =>
-                {
-                    rtpl.PurchaseStatus = PurchaseStatus.DUPLICATE_TRANSACTION;
-                }
-            );
-            return $"{purchaseLog.TxId} is used tx";
-        }
-
+        // Whether the tx was already used is checked only after the payment has been
+        // validated, and settled when tickets are granted (see ProcessTicketPurchaseAsync).
+        // Other claims of the same tx, in flight or rejected, therefore never block this
+        // one, and a claim by anyone but the payer ends as INVALID_SENDER, not a duplicate.
         await _ticketRepo.UpdateRefreshTicketPurchaseLog(
             purchaseLog,
             rtpl =>
@@ -173,6 +175,31 @@ public class PurchaseRefreshTicketProcessor
                     goldCurrency,
                     requiredAmount
                 );
+
+                // A tx that already bought tickets is a duplicate whatever it would pay for
+                // now, as the price may have gone up since. Only a claim by the payer gets
+                // here: anyone else's claim is INVALID_SENDER, never a duplicate.
+                if (
+                    validation != TicketPaymentValidationResult.InvalidSender
+                    && await _ticketRepo.GetUsedTicketPurchaseTx(purchaseLog.TxId) is { } usedTx
+                )
+                {
+                    if (IsUsedBy(usedTx, purchaseLog))
+                    {
+                        processResult = "Already granted";
+                        return;
+                    }
+
+                    await _ticketRepo.UpdateRefreshTicketPurchaseLog(
+                        purchaseLog,
+                        rtpl =>
+                        {
+                            rtpl.PurchaseStatus = PurchaseStatus.DUPLICATE_TRANSACTION;
+                        }
+                    );
+                    processResult = $"{purchaseLog.TxId} is used tx";
+                    return;
+                }
 
                 switch (validation)
                 {
@@ -292,18 +319,11 @@ public class PurchaseRefreshTicketProcessor
         return (null, signer);
     }
 
-    private async Task<bool> ValidateUsedTxId(TxId txId, int purchaseLogId)
-    {
-        var battleTicketPurchaseLog = await _ticketRepo.GetBattleTicketPurchaseLogByTxId(
-            txId,
-            null
-        );
-        var refreshTicketPurchaseLog = await _ticketRepo.GetRefreshTicketPurchaseLogByTxId(
-            txId,
-            purchaseLogId
-        );
-        return battleTicketPurchaseLog is null && refreshTicketPurchaseLog is null;
-    }
+    private static bool IsUsedBy(
+        UsedTicketPurchaseTx usedTx,
+        RefreshTicketPurchaseLog purchaseLog
+    ) =>
+        usedTx.TicketType == TicketPurchaseType.REFRESH && usedTx.PurchaseLogId == purchaseLog.Id;
 
     private async Task<decimal> CalcRequiredAmount(
         Season season,
@@ -373,38 +393,67 @@ public class PurchaseRefreshTicketProcessor
         decimal requiredAmount
     )
     {
-        using var transaction = await _dbContext.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted);
-        try
+        bool txAlreadyUsed;
+        await using (
+            var transaction = await _dbContext.Database.BeginTransactionAsync(
+                IsolationLevel.ReadCommitted
+            )
+        )
         {
-            var updated = await UpdateTicket(season, purchaseLog);
-            if (!updated)
+            // Record the tx as used before granting anything. Its primary key lets only one
+            // purchase redeem a tx, across battle and refresh tickets and across concurrent
+            // or repeated jobs.
+            txAlreadyUsed = !await _ticketRepo.TryUseTicketPurchaseTx(
+                purchaseLog.TxId,
+                TicketPurchaseType.REFRESH,
+                purchaseLog.Id,
+                purchaseLog.AvatarAddress
+            );
+
+            if (!txAlreadyUsed && await UpdateTicket(season, purchaseLog))
             {
                 await _ticketRepo.UpdateRefreshTicketPurchaseLog(
                     purchaseLog,
                     rtpl =>
                     {
-                        rtpl.PurchaseStatus = PurchaseStatus.NO_REMAINING_PURCHASE_COUNT;
+                        rtpl.PurchaseStatus = PurchaseStatus.SUCCESS;
+                        rtpl.AmountPaid = requiredAmount;
                     }
                 );
-                await transaction.RollbackAsync();
-                return "MAX_TICKETS_REACHED";
+                await transaction.CommitAsync();
+                return "success";
+            }
+
+            await transaction.RollbackAsync();
+        }
+
+        // The final status is written after the rollback so that it is kept.
+        if (txAlreadyUsed)
+        {
+            var usedTx = await _ticketRepo.GetUsedTicketPurchaseTx(purchaseLog.TxId);
+            if (usedTx is not null && IsUsedBy(usedTx, purchaseLog))
+            {
+                // Another run of this same job granted the tickets first.
+                return "Already granted";
             }
 
             await _ticketRepo.UpdateRefreshTicketPurchaseLog(
                 purchaseLog,
                 rtpl =>
                 {
-                    rtpl.PurchaseStatus = PurchaseStatus.SUCCESS;
-                    rtpl.AmountPaid = requiredAmount;
+                    rtpl.PurchaseStatus = PurchaseStatus.DUPLICATE_TRANSACTION;
                 }
             );
-            await transaction.CommitAsync();
-            return "success";
+            return $"{purchaseLog.TxId} is used tx";
         }
-        catch (Exception)
-        {
-            await transaction.RollbackAsync();
-            throw;
-        }
+
+        await _ticketRepo.UpdateRefreshTicketPurchaseLog(
+            purchaseLog,
+            rtpl =>
+            {
+                rtpl.PurchaseStatus = PurchaseStatus.NO_REMAINING_PURCHASE_COUNT;
+            }
+        );
+        return "MAX_TICKETS_REACHED";
     }
 }
