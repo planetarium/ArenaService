@@ -35,6 +35,11 @@ public abstract class TicketPurchaseLog
 
     public TxStatus? TxStatus { get; set; }
 
+    /// <summary>
+    /// For a failed tx, the exceptions it threw. For a payment rejected by the purchase job
+    /// (wrong recipient, sender, currency or amount, or a tx that already bought tickets),
+    /// why it was rejected.
+    /// </summary>
     public string? ExceptionNames { get; set; }
 
     public bool? Reviewed { get; set; }

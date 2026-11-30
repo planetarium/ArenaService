@@ -12,7 +12,13 @@ using Microsoft.EntityFrameworkCore;
 
 public interface ITicketRepository
 {
+    /// <summary>
+    /// Purchases that ended without tickets and have not been reviewed, e.g. for a refund.
+    /// INVALID_SENDER claims are left out, as the claimer did not make the payment.
+    /// </summary>
     Task<List<BattleTicketPurchaseLog>> GetUnReviewedBattleTicketPurchasesAsync();
+
+    /// <inheritdoc cref="GetUnReviewedBattleTicketPurchasesAsync"/>
     Task<List<RefreshTicketPurchaseLog>> GetUnReviewedRefreshTicketPurchasesAsync();
     Task<RefreshTicketStatusPerRound> AddRefreshTicketStatusPerRound(
         int seasonId,
@@ -666,6 +672,9 @@ public class TicketRepository : ITicketRepository
                 log.PurchaseStatus != PurchaseStatus.PENDING
                 && log.PurchaseStatus != PurchaseStatus.TRACKING
                 && log.PurchaseStatus != PurchaseStatus.SUCCESS
+                // The claimer did not pay: the tx was signed by someone else, so there is
+                // nothing to refund to them.
+                && log.PurchaseStatus != PurchaseStatus.INVALID_SENDER
                 && log.Reviewed == null
             )
             .ToListAsync();
@@ -678,6 +687,9 @@ public class TicketRepository : ITicketRepository
                 log.PurchaseStatus != PurchaseStatus.PENDING
                 && log.PurchaseStatus != PurchaseStatus.TRACKING
                 && log.PurchaseStatus != PurchaseStatus.SUCCESS
+                // The claimer did not pay: the tx was signed by someone else, so there is
+                // nothing to refund to them.
+                && log.PurchaseStatus != PurchaseStatus.INVALID_SENDER
                 && log.Reviewed == null
             )
             .ToListAsync();

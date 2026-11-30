@@ -221,63 +221,57 @@ public class PurchaseBattleTicketProcessor
                         return;
                     }
 
+                    var duplicateReason = DescribeUsedTx(usedTx);
                     await _ticketRepo.UpdateBattleTicketPurchaseLog(
                         purchaseLog,
                         btpl =>
                         {
                             btpl.PurchaseStatus = PurchaseStatus.DUPLICATE_TRANSACTION;
+                            btpl.ExceptionNames = duplicateReason;
                         }
                     );
-                    processResult = $"{purchaseLog.TxId} is used tx";
+                    processResult = duplicateReason;
                     return;
                 }
 
-                switch (validation)
+                if (validation == TicketPaymentValidationResult.Valid)
                 {
-                    case TicketPaymentValidationResult.Valid:
-                        processResult = await ProcessTicketPurchaseAsync(
-                            season,
-                            purchaseLog,
-                            requiredAmount
-                        );
-                        return;
-                    case TicketPaymentValidationResult.InvalidRecipient:
-                        await _ticketRepo.UpdateBattleTicketPurchaseLog(
-                            purchaseLog,
-                            btpl =>
-                            {
-                                btpl.PurchaseStatus = PurchaseStatus.INVALID_RECIPIENT;
-                            }
-                        );
-                        processResult = $"{taActionValue.Recipient} is not ops address";
-                        return;
-                    case TicketPaymentValidationResult.InvalidSender:
-                        await _ticketRepo.UpdateBattleTicketPurchaseLog(
-                            purchaseLog,
-                            btpl =>
-                            {
-                                btpl.PurchaseStatus = PurchaseStatus.INVALID_SENDER;
-                            }
-                        );
-                        processResult =
-                            $"Tx signer {txSigner} (sender {taActionValue.Sender}) does not own avatar {purchaseLog.AvatarAddress}";
-                        return;
-                    case TicketPaymentValidationResult.InvalidCurrency:
-                    case TicketPaymentValidationResult.InsufficientPayment:
-                    default:
-                        // InvalidCurrency is reported as INSUFFICIENT_PAYMENT: nothing was paid
-                        // in the gold currency, and existing clients already know this status.
-                        await _ticketRepo.UpdateBattleTicketPurchaseLog(
-                            purchaseLog,
-                            btpl =>
-                            {
-                                btpl.PurchaseStatus = PurchaseStatus.INSUFFICIENT_PAYMENT;
-                            }
-                        );
-                        processResult =
-                            $"Insufficient payment ({validation}). paid: {taActionValue.Amount} required: {requiredAmount} {goldCurrency}";
-                        return;
+                    processResult = await ProcessTicketPurchaseAsync(
+                        season,
+                        purchaseLog,
+                        requiredAmount
+                    );
+                    return;
                 }
+
+                // Why the payment was rejected is kept in ExceptionNames, which the back
+                // office shows next to the status.
+                var (status, reason) = validation switch
+                {
+                    TicketPaymentValidationResult.InvalidRecipient => (
+                        PurchaseStatus.INVALID_RECIPIENT,
+                        $"InvalidRecipient: sent to {taActionValue.Recipient}"
+                    ),
+                    TicketPaymentValidationResult.InvalidSender => (
+                        PurchaseStatus.INVALID_SENDER,
+                        $"InvalidSender: tx signer {txSigner}, transfer sender {taActionValue.Sender}"
+                    ),
+                    // InvalidCurrency is reported as INSUFFICIENT_PAYMENT: nothing was paid in
+                    // the gold currency, and existing clients already know this status.
+                    _ => (
+                        PurchaseStatus.INSUFFICIENT_PAYMENT,
+                        $"{validation}: paid {taActionValue.Amount} in {taActionValue.Amount.Currency}, required {requiredAmount} in {goldCurrency}"
+                    ),
+                };
+                await _ticketRepo.UpdateBattleTicketPurchaseLog(
+                    purchaseLog,
+                    btpl =>
+                    {
+                        btpl.PurchaseStatus = status;
+                        btpl.ExceptionNames = reason;
+                    }
+                );
+                processResult = reason;
             },
             async failureResponse =>
             {
@@ -349,6 +343,12 @@ public class PurchaseBattleTicketProcessor
 
         return (null, signer);
     }
+
+    private static string DescribeUsedTx(UsedTicketPurchaseTx? usedTx) =>
+        usedTx is null
+            ? "DuplicateTransaction: tx already bought tickets"
+            : $"DuplicateTransaction: tx already bought {usedTx.TicketType} tickets "
+                + $"for purchase log {usedTx.PurchaseLogId}";
 
     private static bool IsUsedBy(
         UsedTicketPurchaseTx usedTx,
@@ -497,14 +497,16 @@ public class PurchaseBattleTicketProcessor
                 return "Already granted";
             }
 
+            var duplicateReason = DescribeUsedTx(usedTx);
             await _ticketRepo.UpdateBattleTicketPurchaseLog(
                 purchaseLog,
                 btpl =>
                 {
                     btpl.PurchaseStatus = PurchaseStatus.DUPLICATE_TRANSACTION;
+                    btpl.ExceptionNames = duplicateReason;
                 }
             );
-            return $"{purchaseLog.TxId} is used tx";
+            return duplicateReason;
         }
 
         await _ticketRepo.UpdateBattleTicketPurchaseLog(
