@@ -32,6 +32,7 @@ public class PurchaseRefreshTicketProcessor
     private readonly ITicketRepository _ticketRepo;
     private readonly ISeasonRepository _seasonRepo;
     private readonly ITxTrackingService _txTrackingService;
+    private readonly IGoldCurrencyProvider _goldCurrencyProvider;
     private readonly ArenaDbContext _dbContext;
 
     public PurchaseRefreshTicketProcessor(
@@ -40,6 +41,7 @@ public class PurchaseRefreshTicketProcessor
         ITicketRepository ticketRepo,
         ISeasonRepository seasonRepo,
         ITxTrackingService txTrackingService,
+        IGoldCurrencyProvider goldCurrencyProvider,
         IOptions<OpsConfigOptions> options,
         ArenaDbContext dbContext
     )
@@ -49,6 +51,7 @@ public class PurchaseRefreshTicketProcessor
         _ticketRepo = ticketRepo;
         _seasonRepo = seasonRepo;
         _txTrackingService = txTrackingService;
+        _goldCurrencyProvider = goldCurrencyProvider;
         _recipientAddress = new Address(options.Value.RecipientAddress);
         _dbContext = dbContext;
     }
@@ -150,11 +153,33 @@ public class PurchaseRefreshTicketProcessor
                         }
                     );
                     processResult = $"Not found tx for {purchaseLog.TxId}";
+                    return;
                 }
-                else
+
+                var requiredAmount = await CalcRequiredAmount(
+                    season,
+                    purchaseLog.RoundId,
+                    purchaseLog.AvatarAddress,
+                    purchaseLog.PurchaseCount
+                );
+                var goldCurrency = await _goldCurrencyProvider.GetGoldCurrencyAsync();
+                var validation = TicketPaymentValidator.Validate(
+                    taActionValue,
+                    _recipientAddress,
+                    goldCurrency,
+                    requiredAmount
+                );
+
+                switch (validation)
                 {
-                    if (taActionValue!.Recipient != _recipientAddress)
-                    {
+                    case TicketPaymentValidationResult.Valid:
+                        processResult = await ProcessTicketPurchaseAsync(
+                            season,
+                            purchaseLog,
+                            requiredAmount
+                        );
+                        return;
+                    case TicketPaymentValidationResult.InvalidRecipient:
                         await _ticketRepo.UpdateRefreshTicketPurchaseLog(
                             purchaseLog,
                             rtpl =>
@@ -162,35 +187,23 @@ public class PurchaseRefreshTicketProcessor
                                 rtpl.PurchaseStatus = PurchaseStatus.INVALID_RECIPIENT;
                             }
                         );
-                        processResult = $"{_recipientAddress} is not ops address";
-                    }
-                    else
-                    {
-                        var requiredAmount = await CalcRequiredAmount(
-                            season,
-                            purchaseLog.RoundId,
-                            purchaseLog.AvatarAddress,
-                            purchaseLog.PurchaseCount
+                        processResult = $"{taActionValue.Recipient} is not ops address";
+                        return;
+                    case TicketPaymentValidationResult.InvalidCurrency:
+                    case TicketPaymentValidationResult.InsufficientPayment:
+                    default:
+                        // InvalidCurrency is reported as INSUFFICIENT_PAYMENT: nothing was paid
+                        // in the gold currency, and existing clients already know this status.
+                        await _ticketRepo.UpdateRefreshTicketPurchaseLog(
+                            purchaseLog,
+                            rtpl =>
+                            {
+                                rtpl.PurchaseStatus = PurchaseStatus.INSUFFICIENT_PAYMENT;
+                            }
                         );
-
-                        if (!ValidateCostPaid(taActionValue, requiredAmount))
-                        {
-                            await _ticketRepo.UpdateRefreshTicketPurchaseLog(
-                                purchaseLog,
-                                rtpl =>
-                                {
-                                    rtpl.PurchaseStatus = PurchaseStatus.INSUFFICIENT_PAYMENT;
-                                }
-                            );
-
-                            processResult =
-                                $"Insufficient payment. paid: {taActionValue.Amount} required: {requiredAmount}";
-                        }
-                        else
-                        {
-                            processResult = await ProcessTicketPurchaseAsync(season, purchaseLog, requiredAmount);
-                        }
-                    }
+                        processResult =
+                            $"Insufficient payment ({validation}). paid: {taActionValue.Amount} required: {requiredAmount} {goldCurrency}";
+                        return;
                 }
             },
             async failureResponse =>
@@ -256,28 +269,6 @@ public class PurchaseRefreshTicketProcessor
         }
 
         return null;
-    }
-
-    private bool ValidateCostPaid(TransferAssetsActionValue taActionValue, decimal requiredAmount)
-    {
-        if (taActionValue.Amount.Currency.Ticker == "NCG")
-        {
-            decimal calculatedAmount = decimal.Parse(
-                taActionValue.Amount.GetQuantityString(),
-                CultureInfo.InvariantCulture
-            );
-
-            if (Math.Abs(calculatedAmount - requiredAmount) < 0.0001m)
-            {
-                return true;
-            }
-            else
-            {
-                return false;
-            }
-        }
-
-        return true;
     }
 
     private async Task<bool> ValidateUsedTxId(TxId txId, int purchaseLogId)
