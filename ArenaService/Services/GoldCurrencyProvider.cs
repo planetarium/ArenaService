@@ -1,4 +1,5 @@
 using ArenaService.Client;
+using System.Runtime.CompilerServices;
 using Bencodex;
 using Bencodex.Types;
 using Libplanet.Crypto;
@@ -17,7 +18,8 @@ public interface IGoldCurrencyProvider
 /// <summary>
 /// Reads <c>GoldCurrencyState</c> from the connected headless node once and caches it.
 /// The gold currency differs per planet (e.g. its minters), so it must come from the chain
-/// rather than being matched by ticker.
+/// rather than being matched by ticker. A failed read is not cached, so the next call
+/// tries again.
 /// </summary>
 public class GoldCurrencyProvider : IGoldCurrencyProvider
 {
@@ -35,7 +37,10 @@ public class GoldCurrencyProvider : IGoldCurrencyProvider
 
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly SemaphoreSlim _lock = new(1, 1);
-    private Currency? _cached;
+
+    // Currency is a struct, so a Currency? field could be read torn by the lock-free fast
+    // path. A reference to an immutable box is published atomically instead.
+    private volatile StrongBox<Currency>? _cached;
 
     public GoldCurrencyProvider(IServiceScopeFactory scopeFactory)
     {
@@ -46,7 +51,7 @@ public class GoldCurrencyProvider : IGoldCurrencyProvider
     {
         if (_cached is { } cached)
         {
-            return cached;
+            return cached.Value;
         }
 
         await _lock.WaitAsync();
@@ -54,7 +59,7 @@ public class GoldCurrencyProvider : IGoldCurrencyProvider
         {
             if (_cached is { } cachedAfterWait)
             {
-                return cachedAfterWait;
+                return cachedAfterWait.Value;
             }
 
             using var scope = _scopeFactory.CreateScope();
@@ -72,7 +77,7 @@ public class GoldCurrencyProvider : IGoldCurrencyProvider
             var currency = ParseGoldCurrencyState(
                 Codec.Decode(Convert.FromHexString(response.Data.State))
             );
-            _cached = currency;
+            _cached = new StrongBox<Currency>(currency);
             return currency;
         }
         finally
