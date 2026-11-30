@@ -7,6 +7,14 @@ services:
       - test-network
     command: [ "redis-server", "--save", "", "--appendonly", "no" ]
 
+  postgres:
+    image: postgres:15
+    container_name: test-postgres
+    networks:
+      - test-network
+    environment:
+      POSTGRES_PASSWORD: postgres
+
   test-runner:
     build:
       context: .
@@ -14,8 +22,10 @@ services:
     container_name: test-runner
     depends_on:
       - redis
+      - postgres
     environment:
       REDIS_CONNECTION: "redis:6379"
+      ARENA_TEST_POSTGRES: "Host=postgres;Port=5432;Username=postgres;Password=postgres"
     networks:
       - test-network
     volumes:
