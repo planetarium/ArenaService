@@ -88,25 +88,16 @@ public class PurchaseBattleTicketProcessor
         // SettlePaymentAsync). Other claims of the same tx, in flight or rejected,
         // therefore never block this one, and a claim by anyone but the payer ends as
         // INVALID_SENDER, never as a duplicate.
-        await _ticketRepo.UpdateBattleTicketPurchaseLog(
-            purchaseLog,
-            btpl =>
-            {
-                btpl.PurchaseStatus = PurchaseStatus.TRACKING;
-            }
-        );
+        if (!await UpdateInProgressAsync(purchaseLog, PurchaseStatus.TRACKING))
+        {
+            return "Already processed";
+        }
 
         await _txTrackingService.TrackTransactionAsync(
             purchaseLog.TxId,
             async status =>
             {
-                await _ticketRepo.UpdateBattleTicketPurchaseLog(
-                    purchaseLog,
-                    btpl =>
-                    {
-                        btpl.TxStatus = status.ToModelTxStatus();
-                    }
-                );
+                await UpdateInProgressAsync(purchaseLog, txStatus: status.ToModelTxStatus());
             },
             async successResponse =>
             {
@@ -116,12 +107,9 @@ public class PurchaseBattleTicketProcessor
 
                 if (taActionValue is null)
                 {
-                    await _ticketRepo.UpdateBattleTicketPurchaseLog(
+                    await UpdateInProgressAsync(
                         purchaseLog,
-                        btpl =>
-                        {
-                            btpl.PurchaseStatus = PurchaseStatus.NOT_FOUND_TRANSFER_ASSETS_ACTION;
-                        }
+                        PurchaseStatus.NOT_FOUND_TRANSFER_ASSETS_ACTION
                     );
                     processResult = $"Not found tx for {purchaseLog.TxId}";
                     return;
@@ -148,14 +136,7 @@ public class PurchaseBattleTicketProcessor
                                 PurchaseStatus.INVALID_SENDER,
                                 $"InvalidSender: tx signer {txSigner}, transfer sender {taActionValue.Sender}"
                             );
-                    await _ticketRepo.UpdateBattleTicketPurchaseLog(
-                        purchaseLog,
-                        btpl =>
-                        {
-                            btpl.PurchaseStatus = status;
-                            btpl.ExceptionNames = reason;
-                        }
-                    );
+                    await UpdateInProgressAsync(purchaseLog, status, exceptionNames: reason);
                     processResult = reason;
                     return;
                 }
@@ -170,16 +151,13 @@ public class PurchaseBattleTicketProcessor
             },
             async failureResponse =>
             {
-                await _ticketRepo.UpdateBattleTicketPurchaseLog(
+                await UpdateInProgressAsync(
                     purchaseLog,
-                    btpl =>
-                    {
-                        btpl.TxStatus = Shared.Models.Enums.TxStatus.FAILURE;
-                        btpl.PurchaseStatus = PurchaseStatus.TX_FAILED;
-                        btpl.ExceptionNames = failureResponse.ExceptionNames is not null
-                            ? string.Join(", ", failureResponse.ExceptionNames)
-                            : null;
-                    }
+                    PurchaseStatus.TX_FAILED,
+                    Shared.Models.Enums.TxStatus.FAILURE,
+                    failureResponse.ExceptionNames is not null
+                        ? string.Join(", ", failureResponse.ExceptionNames)
+                        : null
                 );
                 processResult = "tx failed";
             },
@@ -468,15 +446,20 @@ public class PurchaseBattleTicketProcessor
                 }
             }
 
-            await _ticketRepo.UpdateBattleTicketPurchaseLog(
-                purchaseLog,
-                btpl =>
-                {
-                    btpl.PurchaseStatus = outcome;
-                    btpl.AmountPaid = amountPaid;
-                    btpl.ExceptionNames = reason;
-                }
-            );
+            if (
+                !await UpdateInProgressAsync(
+                    purchaseLog,
+                    outcome,
+                    exceptionNames: reason,
+                    amountPaid: amountPaid
+                )
+            )
+            {
+                // The log already has a final status, so nothing is settled.
+                await transaction.RollbackAsync();
+                return "Already processed";
+            }
+
             await transaction.CommitAsync();
         }
 
@@ -496,15 +479,46 @@ public class PurchaseBattleTicketProcessor
         }
 
         var reason = DescribeUsedTx(usedTx);
-        await _ticketRepo.UpdateBattleTicketPurchaseLog(
+        await UpdateInProgressAsync(
             purchaseLog,
-            btpl =>
-            {
-                btpl.PurchaseStatus = PurchaseStatus.DUPLICATE_TRANSACTION;
-                btpl.ExceptionNames = reason;
-            }
+            PurchaseStatus.DUPLICATE_TRANSACTION,
+            exceptionNames: reason
         );
         return reason;
+    }
+
+    /// <summary>
+    /// Updates the log only while it is PENDING or TRACKING, so a late or repeated run of
+    /// this job cannot overwrite a final status, and keeps the loaded log in step.
+    /// </summary>
+    private async Task<bool> UpdateInProgressAsync(
+        BattleTicketPurchaseLog purchaseLog,
+        PurchaseStatus? purchaseStatus = null,
+        Shared.Models.Enums.TxStatus? txStatus = null,
+        string? exceptionNames = null,
+        decimal? amountPaid = null
+    )
+    {
+        if (
+            !await _ticketRepo.TryUpdateInProgressBattleTicketPurchaseLog(
+                purchaseLog.Id,
+                purchaseStatus,
+                txStatus,
+                exceptionNames,
+                amountPaid
+            )
+        )
+        {
+            return false;
+        }
+
+        purchaseLog.PurchaseStatus = purchaseStatus ?? purchaseLog.PurchaseStatus;
+        purchaseLog.TxStatus = txStatus ?? purchaseLog.TxStatus;
+        purchaseLog.ExceptionNames = exceptionNames ?? purchaseLog.ExceptionNames;
+        purchaseLog.AmountPaid = amountPaid ?? purchaseLog.AmountPaid;
+        // The row is already written; the tracked copy must not be saved again.
+        _dbContext.Entry(purchaseLog).State = EntityState.Unchanged;
+        return true;
     }
 
     private static string NoRemainingReason(BattleTicketPurchaseLog purchaseLog) =>

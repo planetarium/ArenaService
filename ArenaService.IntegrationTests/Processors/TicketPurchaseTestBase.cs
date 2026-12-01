@@ -388,6 +388,9 @@ public class FakeTxTrackingService : ITxTrackingService
 {
     public List<Exception> CallbackErrors { get; } = new();
 
+    /// <summary>Awaited before the status update.</summary>
+    public Func<TxId, Task>? BeforeStatusUpdate { get; set; }
+
     /// <summary>Awaited after the status update and before the success callback.</summary>
     public Func<TxId, Task>? BeforeSuccess { get; set; }
 
@@ -401,6 +404,11 @@ public class FakeTxTrackingService : ITxTrackingService
     {
         try
         {
+            if (BeforeStatusUpdate is not null)
+            {
+                await BeforeStatusUpdate(txId);
+            }
+
             await onStatusUpdated(ArenaService.Client.TxStatus.Success);
             if (BeforeSuccess is not null)
             {

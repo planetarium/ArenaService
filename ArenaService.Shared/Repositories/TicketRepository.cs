@@ -119,6 +119,29 @@ public interface ITicketRepository
         int purchaseCount
     );
 
+    /// <summary>
+    /// Updates a battle ticket purchase log only while it is PENDING or TRACKING, in one
+    /// conditional UPDATE, so a late or repeated purchase job cannot change a log that has
+    /// reached its final status. A null argument leaves its column as it is.
+    /// </summary>
+    /// <returns>Whether the log was updated.</returns>
+    Task<bool> TryUpdateInProgressBattleTicketPurchaseLog(
+        int purchaseLogId,
+        PurchaseStatus? purchaseStatus = null,
+        TxStatus? txStatus = null,
+        string? exceptionNames = null,
+        decimal? amountPaid = null
+    );
+
+    /// <inheritdoc cref="TryUpdateInProgressBattleTicketPurchaseLog"/>
+    Task<bool> TryUpdateInProgressRefreshTicketPurchaseLog(
+        int purchaseLogId,
+        PurchaseStatus? purchaseStatus = null,
+        TxStatus? txStatus = null,
+        string? exceptionNames = null,
+        decimal? amountPaid = null
+    );
+
     Task<BattleTicketPurchaseLog> UpdateBattleTicketPurchaseLog(
         int purchaseLogId,
         Action<BattleTicketPurchaseLog> updateFields
@@ -404,6 +427,62 @@ public class TicketRepository : ITicketRepository
         await _context
             .UsedTicketPurchaseTxs.Where(u => u.TxId == txId)
             .ExecuteUpdateAsync(setters => setters.SetProperty(u => u.Outcome, outcome));
+    }
+
+    public async Task<bool> TryUpdateInProgressBattleTicketPurchaseLog(
+        int purchaseLogId,
+        PurchaseStatus? purchaseStatus = null,
+        TxStatus? txStatus = null,
+        string? exceptionNames = null,
+        decimal? amountPaid = null
+    )
+    {
+        var now = DateTime.UtcNow;
+        var rows = await _context
+            .BattleTicketPurchaseLogs.Where(l =>
+                l.Id == purchaseLogId
+                && (
+                    l.PurchaseStatus == PurchaseStatus.PENDING
+                    || l.PurchaseStatus == PurchaseStatus.TRACKING
+                )
+            )
+            .ExecuteUpdateAsync(setters =>
+                setters
+                    .SetProperty(l => l.PurchaseStatus, l => purchaseStatus ?? l.PurchaseStatus)
+                    .SetProperty(l => l.TxStatus, l => txStatus ?? l.TxStatus)
+                    .SetProperty(l => l.ExceptionNames, l => exceptionNames ?? l.ExceptionNames)
+                    .SetProperty(l => l.AmountPaid, l => amountPaid ?? l.AmountPaid)
+                    .SetProperty(l => l.UpdatedAt, now)
+            );
+        return rows > 0;
+    }
+
+    public async Task<bool> TryUpdateInProgressRefreshTicketPurchaseLog(
+        int purchaseLogId,
+        PurchaseStatus? purchaseStatus = null,
+        TxStatus? txStatus = null,
+        string? exceptionNames = null,
+        decimal? amountPaid = null
+    )
+    {
+        var now = DateTime.UtcNow;
+        var rows = await _context
+            .RefreshTicketPurchaseLogs.Where(l =>
+                l.Id == purchaseLogId
+                && (
+                    l.PurchaseStatus == PurchaseStatus.PENDING
+                    || l.PurchaseStatus == PurchaseStatus.TRACKING
+                )
+            )
+            .ExecuteUpdateAsync(setters =>
+                setters
+                    .SetProperty(l => l.PurchaseStatus, l => purchaseStatus ?? l.PurchaseStatus)
+                    .SetProperty(l => l.TxStatus, l => txStatus ?? l.TxStatus)
+                    .SetProperty(l => l.ExceptionNames, l => exceptionNames ?? l.ExceptionNames)
+                    .SetProperty(l => l.AmountPaid, l => amountPaid ?? l.AmountPaid)
+                    .SetProperty(l => l.UpdatedAt, now)
+            );
+        return rows > 0;
     }
 
     public async Task<BattleTicketPurchaseLog> UpdateBattleTicketPurchaseLog(
