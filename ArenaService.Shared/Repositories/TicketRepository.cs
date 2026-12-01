@@ -14,9 +14,9 @@ public interface ITicketRepository
 {
     /// <summary>
     /// Purchases that ended without tickets and have not been reviewed, e.g. for a refund.
-    /// Left out are INVALID_SENDER claims, as the claimer did not make the payment, and
-    /// claims whose tx bought tickets or settled another purchase: each payment is listed
-    /// at most once, through the purchase it settled.
+    /// Left out are INVALID_SENDER and INVALID_RECIPIENT claims, whose claimer made no
+    /// payment, and logs whose tx bought tickets. A tx is listed once: through the purchase
+    /// it settled if it has a used-tx record, otherwise through its earliest failed log.
     /// </summary>
     Task<List<BattleTicketPurchaseLog>> GetUnReviewedBattleTicketPurchasesAsync();
 
@@ -251,6 +251,20 @@ public interface ITicketRepository
 
 public class TicketRepository : ITicketRepository
 {
+    /// <summary>
+    /// Statuses never listed for review: purchases still in progress or that bought tickets,
+    /// and claims whose claimer made no payment to the ops address (the tx was signed by
+    /// someone else, or the transfer went elsewhere). Anyone can produce those with any tx.
+    /// </summary>
+    private static readonly PurchaseStatus[] NotReviewedStatuses =
+    {
+        PurchaseStatus.PENDING,
+        PurchaseStatus.TRACKING,
+        PurchaseStatus.SUCCESS,
+        PurchaseStatus.INVALID_SENDER,
+        PurchaseStatus.INVALID_RECIPIENT,
+    };
+
     private readonly ArenaDbContext _context;
 
     public TicketRepository(ArenaDbContext context)
@@ -820,12 +834,8 @@ public class TicketRepository : ITicketRepository
     {
         return await _context
             .BattleTicketPurchaseLogs.Where(log =>
-                log.PurchaseStatus != PurchaseStatus.PENDING
-                && log.PurchaseStatus != PurchaseStatus.TRACKING
-                && log.PurchaseStatus != PurchaseStatus.SUCCESS
-                // The claimer did not pay: the tx was signed by someone else, so there is
-                // nothing to refund to them.
-                && log.PurchaseStatus != PurchaseStatus.INVALID_SENDER
+                !NotReviewedStatuses.Contains(log.PurchaseStatus)
+                && log.Reviewed == null
                 // The tx bought tickets, through this or another purchase log.
                 && !_context.BattleTicketPurchaseLogs.Any(o =>
                     o.TxId == log.TxId && o.PurchaseStatus == PurchaseStatus.SUCCESS
@@ -842,7 +852,31 @@ public class TicketRepository : ITicketRepository
                         || u.PurchaseLogId != log.Id
                     )
                 )
-                && log.Reviewed == null
+                // A tx without a used-tx record, i.e. only failed logs from before that table,
+                // is listed once: through its earliest such log, by creation time, battle
+                // before refresh on a tie, then by id.
+                && (
+                    _context.UsedTicketPurchaseTxs.Any(u => u.TxId == log.TxId)
+                    || !(
+                        _context.BattleTicketPurchaseLogs.Any(o =>
+                            o.TxId == log.TxId
+                            && o.Reviewed == null
+                            && !NotReviewedStatuses.Contains(o.PurchaseStatus)
+                            && (
+                                o.CreatedAt < log.CreatedAt
+                                    || (o.CreatedAt == log.CreatedAt && o.Id < log.Id)
+                            )
+                        )
+                        || _context.RefreshTicketPurchaseLogs.Any(o =>
+                            o.TxId == log.TxId
+                            && o.Reviewed == null
+                            && !NotReviewedStatuses.Contains(o.PurchaseStatus)
+                            && (
+                                o.CreatedAt < log.CreatedAt
+                            )
+                        )
+                    )
+                )
             )
             .ToListAsync();
     }
@@ -851,12 +885,8 @@ public class TicketRepository : ITicketRepository
     {
         return await _context
             .RefreshTicketPurchaseLogs.Where(log =>
-                log.PurchaseStatus != PurchaseStatus.PENDING
-                && log.PurchaseStatus != PurchaseStatus.TRACKING
-                && log.PurchaseStatus != PurchaseStatus.SUCCESS
-                // The claimer did not pay: the tx was signed by someone else, so there is
-                // nothing to refund to them.
-                && log.PurchaseStatus != PurchaseStatus.INVALID_SENDER
+                !NotReviewedStatuses.Contains(log.PurchaseStatus)
+                && log.Reviewed == null
                 // The tx bought tickets, through this or another purchase log.
                 && !_context.BattleTicketPurchaseLogs.Any(o =>
                     o.TxId == log.TxId && o.PurchaseStatus == PurchaseStatus.SUCCESS
@@ -873,7 +903,31 @@ public class TicketRepository : ITicketRepository
                         || u.PurchaseLogId != log.Id
                     )
                 )
-                && log.Reviewed == null
+                // A tx without a used-tx record, i.e. only failed logs from before that table,
+                // is listed once: through its earliest such log, by creation time, battle
+                // before refresh on a tie, then by id.
+                && (
+                    _context.UsedTicketPurchaseTxs.Any(u => u.TxId == log.TxId)
+                    || !(
+                        _context.BattleTicketPurchaseLogs.Any(o =>
+                            o.TxId == log.TxId
+                            && o.Reviewed == null
+                            && !NotReviewedStatuses.Contains(o.PurchaseStatus)
+                            && (
+                                o.CreatedAt <= log.CreatedAt
+                            )
+                        )
+                        || _context.RefreshTicketPurchaseLogs.Any(o =>
+                            o.TxId == log.TxId
+                            && o.Reviewed == null
+                            && !NotReviewedStatuses.Contains(o.PurchaseStatus)
+                            && (
+                                o.CreatedAt < log.CreatedAt
+                                    || (o.CreatedAt == log.CreatedAt && o.Id < log.Id)
+                            )
+                        )
+                    )
+                )
             )
             .ToListAsync();
     }
