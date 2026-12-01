@@ -136,11 +136,76 @@ public class TicketPurchaseReviewTests : TicketPurchaseTestBase
             .ToList();
 
         Assert.Equal(new[] { insufficient }, battleQueue);
-        Assert.Equal(new[] { duplicate }, refreshQueue);
+        // The duplicate's tx bought tickets through another log: nothing to refund.
+        Assert.Empty(refreshQueue);
+        Assert.Equal(
+            PurchaseStatus.DUPLICATE_TRANSACTION,
+            (await GetRefreshLogAsync(duplicate)).PurchaseStatus
+        );
         Assert.Equal(
             PurchaseStatus.INVALID_SENDER,
             (await GetBattleLogAsync(battleClaim)).PurchaseStatus
         );
         Assert.Equal(PurchaseStatus.PENDING, (await GetBattleLogAsync(inFlight)).PurchaseStatus);
+    }
+
+    [Fact]
+    public async Task ReviewQueue_KeepsOnlyTheClaimThatSettledTheTx()
+    {
+        var agent = new PrivateKey().Address;
+        var avatar = await JoinAsync(agent);
+        var txId = AddPayment(agent, 2.1m);
+
+        // Rejected for the amount, which ties the tx to this claim; claimed again for the
+        // right number of tickets, which is then a duplicate.
+        var rejected = await AddBattleLogAsync(avatar, txId, count: 1);
+        await RunBattleAsync(rejected);
+        var reclaim = await AddBattleLogAsync(avatar, txId, count: 2);
+        await RunBattleAsync(reclaim);
+
+        Assert.Equal(new[] { rejected }, await BattleQueueAsync());
+    }
+
+    [Fact]
+    public async Task ReviewQueue_LeavesOutEarlierFailuresWhoseTxLaterBoughtTickets()
+    {
+        var agent = new PrivateKey().Address;
+        var avatar = await JoinAsync(agent);
+        var redeemed = AddPayment(agent, 1m);
+        var neverRedeemed = AddPayment(agent, 1m);
+
+        // Failed logs from before the used-tx table, without a record of their own.
+        await AddBattleLogAsync(
+            avatar,
+            redeemed,
+            status: PurchaseStatus.DUPLICATE_TRANSACTION
+        );
+        var stillBlocked = await AddRefreshLogAsync(
+            avatar,
+            neverRedeemed,
+            status: PurchaseStatus.DUPLICATE_TRANSACTION
+        );
+        var retry = await AddRefreshLogAsync(avatar, redeemed);
+        await RunRefreshAsync(retry);
+
+        Assert.Equal(PurchaseStatus.SUCCESS, (await GetRefreshLogAsync(retry)).PurchaseStatus);
+        Assert.Empty(await BattleQueueAsync());
+        Assert.Equal(new[] { stillBlocked }, await RefreshQueueAsync());
+    }
+
+    private async Task<List<int>> BattleQueueAsync()
+    {
+        await using var context = CreateContext();
+        return (await new TicketRepository(context).GetUnReviewedBattleTicketPurchasesAsync())
+            .Select(l => l.Id)
+            .ToList();
+    }
+
+    private async Task<List<int>> RefreshQueueAsync()
+    {
+        await using var context = CreateContext();
+        return (await new TicketRepository(context).GetUnReviewedRefreshTicketPurchasesAsync())
+            .Select(l => l.Id)
+            .ToList();
     }
 }

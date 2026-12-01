@@ -14,7 +14,9 @@ public interface ITicketRepository
 {
     /// <summary>
     /// Purchases that ended without tickets and have not been reviewed, e.g. for a refund.
-    /// INVALID_SENDER claims are left out, as the claimer did not make the payment.
+    /// Left out are INVALID_SENDER claims, as the claimer did not make the payment, and
+    /// claims whose tx bought tickets or settled another purchase: each payment is listed
+    /// at most once, through the purchase it settled.
     /// </summary>
     Task<List<BattleTicketPurchaseLog>> GetUnReviewedBattleTicketPurchasesAsync();
 
@@ -745,6 +747,22 @@ public class TicketRepository : ITicketRepository
                 // The claimer did not pay: the tx was signed by someone else, so there is
                 // nothing to refund to them.
                 && log.PurchaseStatus != PurchaseStatus.INVALID_SENDER
+                // The tx bought tickets, through this or another purchase log.
+                && !_context.BattleTicketPurchaseLogs.Any(o =>
+                    o.TxId == log.TxId && o.PurchaseStatus == PurchaseStatus.SUCCESS
+                )
+                && !_context.RefreshTicketPurchaseLogs.Any(o =>
+                    o.TxId == log.TxId && o.PurchaseStatus == PurchaseStatus.SUCCESS
+                )
+                // The tx settled a purchase other than this one, which is the one to review.
+                && !_context.UsedTicketPurchaseTxs.Any(u =>
+                    u.TxId == log.TxId
+                    && (
+                        u.Outcome == PurchaseStatus.SUCCESS
+                        || u.TicketType != TicketPurchaseType.BATTLE
+                        || u.PurchaseLogId != log.Id
+                    )
+                )
                 && log.Reviewed == null
             )
             .ToListAsync();
@@ -760,6 +778,22 @@ public class TicketRepository : ITicketRepository
                 // The claimer did not pay: the tx was signed by someone else, so there is
                 // nothing to refund to them.
                 && log.PurchaseStatus != PurchaseStatus.INVALID_SENDER
+                // The tx bought tickets, through this or another purchase log.
+                && !_context.BattleTicketPurchaseLogs.Any(o =>
+                    o.TxId == log.TxId && o.PurchaseStatus == PurchaseStatus.SUCCESS
+                )
+                && !_context.RefreshTicketPurchaseLogs.Any(o =>
+                    o.TxId == log.TxId && o.PurchaseStatus == PurchaseStatus.SUCCESS
+                )
+                // The tx settled a purchase other than this one, which is the one to review.
+                && !_context.UsedTicketPurchaseTxs.Any(u =>
+                    u.TxId == log.TxId
+                    && (
+                        u.Outcome == PurchaseStatus.SUCCESS
+                        || u.TicketType != TicketPurchaseType.REFRESH
+                        || u.PurchaseLogId != log.Id
+                    )
+                )
                 && log.Reviewed == null
             )
             .ToListAsync();
