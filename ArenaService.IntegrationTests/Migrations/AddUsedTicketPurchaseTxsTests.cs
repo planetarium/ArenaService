@@ -83,6 +83,7 @@ public class AddUsedTicketPurchaseTxsTests
             Assert.Equal(TicketPurchaseType.BATTLE, used[battleAndRefresh].TicketType);
             Assert.Equal(battleOfBoth, used[battleAndRefresh].PurchaseLogId);
             Assert.False(used.ContainsKey(neverGranted));
+            Assert.All(used.Values, u => Assert.Equal(PurchaseStatus.SUCCESS, u.Outcome));
         }
     }
 

@@ -72,18 +72,23 @@ public interface ITicketRepository
     Task<UsedTicketPurchaseTx?> GetUsedTicketPurchaseTx(TxId txId);
 
     /// <summary>
-    /// Records that <paramref name="txId"/> bought tickets for the given purchase log, unless
-    /// it already has. Call it inside the DB transaction that grants the tickets, and grant
-    /// only when it returns true. If another transaction is recording the same tx, this waits
-    /// for it and returns false once it commits.
+    /// Records that <paramref name="txId"/> settled the given purchase log with
+    /// <paramref name="outcome"/>, unless the tx is already used. Call it inside the DB
+    /// transaction that writes the purchase's outcome, and write it only when this returns
+    /// true. If another transaction is recording the same tx, this waits for it and returns
+    /// false once it commits.
     /// </summary>
     /// <returns>True if this call recorded the tx; false if it was already used.</returns>
     Task<bool> TryUseTicketPurchaseTx(
         TxId txId,
         TicketPurchaseType ticketType,
         int purchaseLogId,
-        Address avatarAddress
+        Address avatarAddress,
+        PurchaseStatus outcome
     );
+
+    /// <summary>Changes the recorded outcome of a used tx.</summary>
+    Task SetUsedTicketPurchaseTxOutcome(TxId txId, PurchaseStatus outcome);
 
     Task<BattleTicketPurchaseLog> AddBattleTicketPurchaseLog(
         int seasonId,
@@ -319,19 +324,27 @@ public class TicketRepository : ITicketRepository
         TxId txId,
         TicketPurchaseType ticketType,
         int purchaseLogId,
-        Address avatarAddress
+        Address avatarAddress,
+        PurchaseStatus outcome
     )
     {
         // ON CONFLICT DO NOTHING instead of catching a unique violation: a violation would
         // abort the caller's transaction, while this leaves it usable and reports 0 rows.
         var rows = await _context.Database.ExecuteSqlInterpolatedAsync(
             $@"INSERT INTO used_ticket_purchase_txs
-                   (tx_id, ticket_type, purchase_log_id, avatar_address, created_at)
+                   (tx_id, ticket_type, purchase_log_id, avatar_address, outcome, created_at)
                VALUES ({txId.ToHex().ToLower()}, {(int)ticketType}, {purchaseLogId},
-                       {avatarAddress.ToHex().ToLower()}, {DateTime.UtcNow})
+                       {avatarAddress.ToHex().ToLower()}, {(int)outcome}, {DateTime.UtcNow})
                ON CONFLICT (tx_id) DO NOTHING"
         );
         return rows == 1;
+    }
+
+    public async Task SetUsedTicketPurchaseTxOutcome(TxId txId, PurchaseStatus outcome)
+    {
+        await _context
+            .UsedTicketPurchaseTxs.Where(u => u.TxId == txId)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(u => u.Outcome, outcome));
     }
 
     public async Task<BattleTicketPurchaseLog> UpdateBattleTicketPurchaseLog(

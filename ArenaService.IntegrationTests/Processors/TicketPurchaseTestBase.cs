@@ -66,6 +66,9 @@ public abstract class TicketPurchaseTestBase : IAsyncLifetime
 
     protected Round Round { get; private set; } = null!;
 
+    /// <summary>The round after <see cref="Round"/>.</summary>
+    protected Round NextRound { get; private set; } = null!;
+
     public async Task InitializeAsync()
     {
         _options = PostgresTestFixture.CreateOptions(await _fixture.CreateDatabaseAsync());
@@ -104,7 +107,14 @@ public abstract class TicketPurchaseTestBase : IAsyncLifetime
             EndBlock = 100,
             RoundIndex = 1,
         };
-        context.AddRange(Season, Round);
+        NextRound = new Round
+        {
+            Season = Season,
+            StartBlock = 101,
+            EndBlock = 200,
+            RoundIndex = 2,
+        };
+        context.AddRange(Season, Round, NextRound);
         await context.SaveChangesAsync();
     }
 
@@ -167,7 +177,8 @@ public abstract class TicketPurchaseTestBase : IAsyncLifetime
         Address avatar,
         TxId txId,
         int count = 1,
-        PurchaseStatus status = PurchaseStatus.PENDING
+        PurchaseStatus status = PurchaseStatus.PENDING,
+        int? roundId = null
     )
     {
         await using var context = CreateContext();
@@ -175,7 +186,7 @@ public abstract class TicketPurchaseTestBase : IAsyncLifetime
         {
             AvatarAddress = avatar,
             SeasonId = Season.Id,
-            RoundId = Round.Id,
+            RoundId = roundId ?? Round.Id,
             TxId = txId,
             PurchaseCount = count,
             PurchaseStatus = status,
@@ -189,7 +200,8 @@ public abstract class TicketPurchaseTestBase : IAsyncLifetime
         Address avatar,
         TxId txId,
         int count = 1,
-        PurchaseStatus status = PurchaseStatus.PENDING
+        PurchaseStatus status = PurchaseStatus.PENDING,
+        int? roundId = null
     )
     {
         await using var context = CreateContext();
@@ -197,7 +209,7 @@ public abstract class TicketPurchaseTestBase : IAsyncLifetime
         {
             AvatarAddress = avatar,
             SeasonId = Season.Id,
-            RoundId = Round.Id,
+            RoundId = roundId ?? Round.Id,
             TxId = txId,
             PurchaseCount = count,
             PurchaseStatus = status,
@@ -274,12 +286,16 @@ public abstract class TicketPurchaseTestBase : IAsyncLifetime
         return round?.PurchaseCount ?? 0;
     }
 
-    /// <summary>Refresh tickets bought by <paramref name="avatar"/> in this round, or 0.</summary>
-    protected async Task<int> RefreshTicketsPurchasedAsync(Address avatar)
+    /// <summary>
+    /// Refresh tickets bought by <paramref name="avatar"/> in <paramref name="roundId"/>
+    /// (default <see cref="Round"/>), or 0.
+    /// </summary>
+    protected async Task<int> RefreshTicketsPurchasedAsync(Address avatar, int? roundId = null)
     {
         await using var context = CreateContext();
+        var id = roundId ?? Round.Id;
         var round = await context.RefreshTicketStatusesPerRound.AsNoTracking()
-            .SingleOrDefaultAsync(s => s.RoundId == Round.Id && s.AvatarAddress == avatar);
+            .SingleOrDefaultAsync(s => s.RoundId == id && s.AvatarAddress == avatar);
 
         if (round is not null)
         {
@@ -287,6 +303,32 @@ public abstract class TicketPurchaseTestBase : IAsyncLifetime
         }
 
         return round?.PurchaseCount ?? 0;
+    }
+
+    /// <summary>Records that <paramref name="avatar"/> already bought refresh tickets.</summary>
+    protected async Task SetRefreshTicketsPurchasedAsync(Address avatar, int count)
+    {
+        await using var context = CreateContext();
+        context.RefreshTicketStatusesPerRound.Add(
+            new RefreshTicketStatusPerRound
+            {
+                SeasonId = Season.Id,
+                RoundId = Round.Id,
+                AvatarAddress = avatar,
+                RefreshTicketPolicyId = Season.RefreshTicketPolicyId,
+                RemainingCount = DefaultRefreshTickets + count,
+                PurchaseCount = count,
+            }
+        );
+        await context.SaveChangesAsync();
+    }
+
+    /// <summary>The used-tx record of <paramref name="txId"/>, or null.</summary>
+    protected async Task<UsedTicketPurchaseTx?> GetUsedTxAsync(TxId txId)
+    {
+        await using var context = CreateContext();
+        return await context.UsedTicketPurchaseTxs.AsNoTracking()
+            .SingleOrDefaultAsync(u => u.TxId == txId);
     }
 
     private static OpsConfigOptions CreateOpsConfig() =>

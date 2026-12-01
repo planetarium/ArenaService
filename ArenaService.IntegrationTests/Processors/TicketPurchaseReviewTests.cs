@@ -96,7 +96,7 @@ public class TicketPurchaseReviewTests : TicketPurchaseTestBase
         var log = await GetRefreshLogAsync(again);
         Assert.Equal(PurchaseStatus.DUPLICATE_TRANSACTION, log.PurchaseStatus);
         Assert.Equal(
-            $"DuplicateTransaction: tx already bought BATTLE tickets for purchase log {granted}",
+            $"DuplicateTransaction: tx already used by BATTLE purchase log {granted} (SUCCESS)",
             log.ExceptionNames
         );
     }

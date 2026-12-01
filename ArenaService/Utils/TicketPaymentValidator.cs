@@ -35,6 +35,25 @@ public static class TicketPaymentValidator
         decimal requiredAmount
     )
     {
+        var payer = ValidatePayer(transfer, txSigner, purchaserAvatarAddress, recipientAddress);
+        return payer == TicketPaymentValidationResult.Valid
+            ? ValidatePayment(transfer, goldCurrency, requiredAmount)
+            : payer;
+    }
+
+    /// <summary>
+    /// Checks that the transfer goes to the ops address and was made by the agent that owns
+    /// the purchasing avatar. Returns <see cref="TicketPaymentValidationResult.Valid"/>,
+    /// <see cref="TicketPaymentValidationResult.InvalidRecipient"/> or
+    /// <see cref="TicketPaymentValidationResult.InvalidSender"/>.
+    /// </summary>
+    public static TicketPaymentValidationResult ValidatePayer(
+        TransferAssetsActionValue transfer,
+        Address txSigner,
+        Address purchaserAvatarAddress,
+        Address recipientAddress
+    )
+    {
         if (transfer.Recipient != recipientAddress)
         {
             return TicketPaymentValidationResult.InvalidRecipient;
@@ -50,6 +69,21 @@ public static class TicketPaymentValidator
             return TicketPaymentValidationResult.InvalidSender;
         }
 
+        return TicketPaymentValidationResult.Valid;
+    }
+
+    /// <summary>
+    /// Checks that the transfer pays exactly <paramref name="requiredAmount"/> in
+    /// <paramref name="goldCurrency"/>. Returns <see cref="TicketPaymentValidationResult.Valid"/>,
+    /// <see cref="TicketPaymentValidationResult.InvalidCurrency"/> or
+    /// <see cref="TicketPaymentValidationResult.InsufficientPayment"/>.
+    /// </summary>
+    public static TicketPaymentValidationResult ValidatePayment(
+        TransferAssetsActionValue transfer,
+        Currency goldCurrency,
+        decimal requiredAmount
+    )
+    {
         // Currency equality compares ticker, decimal places, minters and supply settings,
         // so a different currency that reuses the "NCG" ticker is rejected as well.
         if (!transfer.Amount.Currency.Equals(goldCurrency))

@@ -973,6 +973,10 @@ namespace ArenaService.Shared.Migrations
                         .HasColumnType("timestamptz")
                         .HasColumnName("created_at");
 
+                    b.Property<int>("Outcome")
+                        .HasColumnType("integer")
+                        .HasColumnName("outcome");
+
                     b.Property<int>("PurchaseLogId")
                         .HasColumnType("integer")
                         .HasColumnName("purchase_log_id");
