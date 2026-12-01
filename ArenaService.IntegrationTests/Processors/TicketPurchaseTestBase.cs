@@ -323,6 +323,33 @@ public abstract class TicketPurchaseTestBase : IAsyncLifetime
         await context.SaveChangesAsync();
     }
 
+    /// <summary>Records that <paramref name="avatar"/> already bought battle tickets.</summary>
+    protected async Task SetBattleTicketsPurchasedAsync(Address avatar, int count)
+    {
+        await using var context = CreateContext();
+        context.BattleTicketStatusesPerRound.Add(
+            new BattleTicketStatusPerRound
+            {
+                SeasonId = Season.Id,
+                RoundId = Round.Id,
+                AvatarAddress = avatar,
+                BattleTicketPolicyId = Season.BattleTicketPolicyId,
+                RemainingCount = DefaultBattleTickets + count,
+                PurchaseCount = count,
+            }
+        );
+        context.BattleTicketStatusesPerSeason.Add(
+            new BattleTicketStatusPerSeason
+            {
+                SeasonId = Season.Id,
+                AvatarAddress = avatar,
+                BattleTicketPolicyId = Season.BattleTicketPolicyId,
+                PurchaseCount = count,
+            }
+        );
+        await context.SaveChangesAsync();
+    }
+
     /// <summary>The used-tx record of <paramref name="txId"/>, or null.</summary>
     protected async Task<UsedTicketPurchaseTx?> GetUsedTxAsync(TxId txId)
     {
