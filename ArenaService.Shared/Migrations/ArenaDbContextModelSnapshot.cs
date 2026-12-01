@@ -957,6 +957,40 @@ namespace ArenaService.Shared.Migrations
                     b.ToTable("seasons", (string)null);
                 });
 
+            modelBuilder.Entity("ArenaService.Shared.Models.UsedTicketPurchaseTx", b =>
+                {
+                    b.Property<string>("TxId")
+                        .HasColumnType("text")
+                        .HasColumnName("tx_id");
+
+                    b.Property<string>("AvatarAddress")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)")
+                        .HasColumnName("avatar_address");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamptz")
+                        .HasColumnName("created_at");
+
+                    b.Property<int>("Outcome")
+                        .HasColumnType("integer")
+                        .HasColumnName("outcome");
+
+                    b.Property<int>("PurchaseLogId")
+                        .HasColumnType("integer")
+                        .HasColumnName("purchase_log_id");
+
+                    b.Property<int>("TicketType")
+                        .HasColumnType("integer")
+                        .HasColumnName("ticket_type");
+
+                    b.HasKey("TxId")
+                        .HasName("pk_used_ticket_purchase_txs");
+
+                    b.ToTable("used_ticket_purchase_txs", (string)null);
+                });
+
             modelBuilder.Entity("ArenaService.Shared.Models.User", b =>
                 {
                     b.Property<string>("AvatarAddress")

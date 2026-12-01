@@ -201,6 +201,7 @@ public class Startup
         services.AddScoped<IRankingService, RankingService>();
         services.AddScoped<ISeasonService, SeasonService>();
         services.AddScoped<ITxTrackingService, TxTrackingService>();
+        services.AddSingleton<IGoldCurrencyProvider, GoldCurrencyProvider>();
         services.AddScoped<IParticipateService, ParticipateService>();
 
         services.AddCors(options =>

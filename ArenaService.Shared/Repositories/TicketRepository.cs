@@ -12,7 +12,15 @@ using Microsoft.EntityFrameworkCore;
 
 public interface ITicketRepository
 {
+    /// <summary>
+    /// Purchases that ended without tickets and have not been reviewed, e.g. for a refund.
+    /// Left out are INVALID_SENDER and INVALID_RECIPIENT claims, whose claimer made no
+    /// payment, and logs whose tx bought tickets. A tx is listed once: through the purchase
+    /// it settled if it has a used-tx record, otherwise through its earliest failed log.
+    /// </summary>
     Task<List<BattleTicketPurchaseLog>> GetUnReviewedBattleTicketPurchasesAsync();
+
+    /// <inheritdoc cref="GetUnReviewedBattleTicketPurchasesAsync"/>
     Task<List<RefreshTicketPurchaseLog>> GetUnReviewedRefreshTicketPurchasesAsync();
     Task<RefreshTicketStatusPerRound> AddRefreshTicketStatusPerRound(
         int seasonId,
@@ -58,10 +66,54 @@ public interface ITicketRepository
 
     Task<BattleTicketPurchaseLog?> GetBattleTicketPurchaseLogById(int purchaseLogId);
     Task<RefreshTicketPurchaseLog?> GetRefreshTicketPurchaseLogById(int purchaseLogId);
-    Task<BattleTicketPurchaseLog?> GetBattleTicketPurchaseLogByTxId(TxId txId, int? purchaseLogId);
-    Task<RefreshTicketPurchaseLog?> GetRefreshTicketPurchaseLogByTxId(
+
+    /// <summary>
+    /// Returns the record of the purchase that redeemed <paramref name="txId"/>, or null if
+    /// the tx has not bought any tickets.
+    /// </summary>
+    Task<UsedTicketPurchaseTx?> GetUsedTicketPurchaseTx(TxId txId);
+
+    /// <summary>
+    /// Records that <paramref name="txId"/> settled the given purchase log with
+    /// <paramref name="outcome"/>, unless the tx is already used. Call it inside the DB
+    /// transaction that writes the purchase's outcome, and write it only when this returns
+    /// true. If another transaction is recording the same tx, this waits for it and returns
+    /// false once it commits.
+    /// </summary>
+    /// <returns>True if this call recorded the tx; false if it was already used.</returns>
+    Task<bool> TryUseTicketPurchaseTx(
         TxId txId,
-        int? purchaseLogId
+        TicketPurchaseType ticketType,
+        int purchaseLogId,
+        Address avatarAddress,
+        PurchaseStatus outcome
+    );
+
+    /// <summary>Changes the recorded outcome of a used tx.</summary>
+    Task SetUsedTicketPurchaseTxOutcome(TxId txId, PurchaseStatus outcome);
+
+    /// <summary>
+    /// Marks a purchase as reviewed, which is how the back office records a refund. For a
+    /// failed payment by the purchaser (INSUFFICIENT_PAYMENT, NO_REMAINING_PURCHASE_COUNT or
+    /// DUPLICATE_TRANSACTION) the tx is first recorded as used by this purchase, if it has no
+    /// record yet, so that it cannot buy tickets afterwards. The purchase is not marked if its
+    /// tx bought tickets or is recorded for another purchase. Other statuses are marked
+    /// without touching the tx, so a claim by someone else never reserves it.
+    /// </summary>
+    Task<TicketPurchaseReviewResult> MarkTicketPurchaseReviewedAsync(
+        TicketPurchaseType ticketType,
+        int purchaseLogId
+    );
+
+    /// <summary>
+    /// Returns a battle or refresh purchase other than the given one that bought tickets with
+    /// <paramref name="txId"/>, or null. Such a purchase has no used-tx record if it was
+    /// granted by a version without that table, e.g. one still running after the migration.
+    /// </summary>
+    Task<UsedTicketPurchaseTx?> FindSuccessfulPurchaseWithTx(
+        TxId txId,
+        TicketPurchaseType exceptType,
+        int exceptPurchaseLogId
     );
 
     Task<BattleTicketPurchaseLog> AddBattleTicketPurchaseLog(
@@ -78,6 +130,29 @@ public interface ITicketRepository
         Address avatarAddress,
         TxId txId,
         int purchaseCount
+    );
+
+    /// <summary>
+    /// Updates a battle ticket purchase log only while it is PENDING or TRACKING, in one
+    /// conditional UPDATE, so a late or repeated purchase job cannot change a log that has
+    /// reached its final status. A null argument leaves its column as it is.
+    /// </summary>
+    /// <returns>Whether the log was updated.</returns>
+    Task<bool> TryUpdateInProgressBattleTicketPurchaseLog(
+        int purchaseLogId,
+        PurchaseStatus? purchaseStatus = null,
+        TxStatus? txStatus = null,
+        string? exceptionNames = null,
+        decimal? amountPaid = null
+    );
+
+    /// <inheritdoc cref="TryUpdateInProgressBattleTicketPurchaseLog"/>
+    Task<bool> TryUpdateInProgressRefreshTicketPurchaseLog(
+        int purchaseLogId,
+        PurchaseStatus? purchaseStatus = null,
+        TxStatus? txStatus = null,
+        string? exceptionNames = null,
+        decimal? amountPaid = null
     );
 
     Task<BattleTicketPurchaseLog> UpdateBattleTicketPurchaseLog(
@@ -189,6 +264,20 @@ public interface ITicketRepository
 
 public class TicketRepository : ITicketRepository
 {
+    /// <summary>
+    /// Statuses never listed for review: purchases still in progress or that bought tickets,
+    /// and claims whose claimer made no payment to the ops address (the tx was signed by
+    /// someone else, or the transfer went elsewhere). Anyone can produce those with any tx.
+    /// </summary>
+    private static readonly PurchaseStatus[] NotReviewedStatuses =
+    {
+        PurchaseStatus.PENDING,
+        PurchaseStatus.TRACKING,
+        PurchaseStatus.SUCCESS,
+        PurchaseStatus.INVALID_SENDER,
+        PurchaseStatus.INVALID_RECIPIENT,
+    };
+
     private readonly ArenaDbContext _context;
 
     public TicketRepository(ArenaDbContext context)
@@ -287,24 +376,216 @@ public class TicketRepository : ITicketRepository
         );
     }
 
-    public async Task<BattleTicketPurchaseLog?> GetBattleTicketPurchaseLogByTxId(
-        TxId txId,
-        int? purchaseLogId
-    )
+    public async Task<UsedTicketPurchaseTx?> GetUsedTicketPurchaseTx(TxId txId)
     {
-        return await _context.BattleTicketPurchaseLogs.FirstOrDefaultAsync(btpl =>
-            btpl.TxId == txId && (purchaseLogId == null || btpl.Id != purchaseLogId)
-        );
+        return await _context
+            .UsedTicketPurchaseTxs.AsNoTracking()
+            .SingleOrDefaultAsync(u => u.TxId == txId);
     }
 
-    public async Task<RefreshTicketPurchaseLog?> GetRefreshTicketPurchaseLogByTxId(
+    public async Task<bool> TryUseTicketPurchaseTx(
         TxId txId,
-        int? purchaseLogId
+        TicketPurchaseType ticketType,
+        int purchaseLogId,
+        Address avatarAddress,
+        PurchaseStatus outcome
     )
     {
-        return await _context.RefreshTicketPurchaseLogs.FirstOrDefaultAsync(rtpl =>
-            rtpl.TxId == txId && (purchaseLogId == null || rtpl.Id != purchaseLogId)
+        // ON CONFLICT DO NOTHING instead of catching a unique violation: a violation would
+        // abort the caller's transaction, while this leaves it usable and reports 0 rows.
+        var rows = await _context.Database.ExecuteSqlInterpolatedAsync(
+            $@"INSERT INTO used_ticket_purchase_txs
+                   (tx_id, ticket_type, purchase_log_id, avatar_address, outcome, created_at)
+               VALUES ({txId.ToHex().ToLower()}, {(int)ticketType}, {purchaseLogId},
+                       {avatarAddress.ToHex().ToLower()}, {(int)outcome}, {DateTime.UtcNow})
+               ON CONFLICT (tx_id) DO NOTHING"
         );
+        return rows == 1;
+    }
+
+    public async Task<UsedTicketPurchaseTx?> FindSuccessfulPurchaseWithTx(
+        TxId txId,
+        TicketPurchaseType exceptType,
+        int exceptPurchaseLogId
+    )
+    {
+        var battle = await _context
+            .BattleTicketPurchaseLogs.AsNoTracking()
+            .Where(l =>
+                l.TxId == txId
+                && l.PurchaseStatus == PurchaseStatus.SUCCESS
+                && !(exceptType == TicketPurchaseType.BATTLE && l.Id == exceptPurchaseLogId)
+            )
+            .OrderBy(l => l.Id)
+            .FirstOrDefaultAsync();
+        if (battle is not null)
+        {
+            return AsUsedTx(battle, TicketPurchaseType.BATTLE);
+        }
+
+        var refresh = await _context
+            .RefreshTicketPurchaseLogs.AsNoTracking()
+            .Where(l =>
+                l.TxId == txId
+                && l.PurchaseStatus == PurchaseStatus.SUCCESS
+                && !(exceptType == TicketPurchaseType.REFRESH && l.Id == exceptPurchaseLogId)
+            )
+            .OrderBy(l => l.Id)
+            .FirstOrDefaultAsync();
+        return refresh is null ? null : AsUsedTx(refresh, TicketPurchaseType.REFRESH);
+
+        static UsedTicketPurchaseTx AsUsedTx(
+            Models.Ticket.TicketPurchaseLog log,
+            TicketPurchaseType type
+        ) =>
+            new()
+            {
+                TxId = log.TxId,
+                TicketType = type,
+                PurchaseLogId = log.Id,
+                AvatarAddress = log.AvatarAddress,
+                Outcome = PurchaseStatus.SUCCESS,
+                CreatedAt = log.UpdatedAt,
+            };
+    }
+
+    public async Task<TicketPurchaseReviewResult> MarkTicketPurchaseReviewedAsync(
+        TicketPurchaseType ticketType,
+        int purchaseLogId
+    )
+    {
+        await using var transaction = await _context.Database.BeginTransactionAsync();
+
+        Models.Ticket.TicketPurchaseLog? log =
+            ticketType == TicketPurchaseType.BATTLE
+                ? await _context
+                    .BattleTicketPurchaseLogs.AsNoTracking()
+                    .SingleOrDefaultAsync(l => l.Id == purchaseLogId)
+                : await _context
+                    .RefreshTicketPurchaseLogs.AsNoTracking()
+                    .SingleOrDefaultAsync(l => l.Id == purchaseLogId);
+        if (log is null)
+        {
+            return TicketPurchaseReviewResult.NotFound;
+        }
+
+        if (
+            log.PurchaseStatus
+            is PurchaseStatus.INSUFFICIENT_PAYMENT
+                or PurchaseStatus.NO_REMAINING_PURCHASE_COUNT
+                or PurchaseStatus.DUPLICATE_TRANSACTION
+        )
+        {
+            if (await FindSuccessfulPurchaseWithTx(log.TxId, ticketType, log.Id) is not null)
+            {
+                return TicketPurchaseReviewResult.TxBoughtTickets;
+            }
+
+            // Reserve the tx for this purchase. A failed log from before the used-tx table
+            // has no record yet; afterwards the tx can neither buy tickets nor be refunded
+            // through another log.
+            await TryUseTicketPurchaseTx(
+                log.TxId,
+                ticketType,
+                log.Id,
+                log.AvatarAddress,
+                log.PurchaseStatus
+            );
+            var used = (await GetUsedTicketPurchaseTx(log.TxId))!;
+            if (used.Outcome == PurchaseStatus.SUCCESS)
+            {
+                return TicketPurchaseReviewResult.TxBoughtTickets;
+            }
+
+            if (used.TicketType != ticketType || used.PurchaseLogId != log.Id)
+            {
+                return TicketPurchaseReviewResult.TxSettledByAnotherPurchase;
+            }
+        }
+
+        var now = DateTime.UtcNow;
+        if (ticketType == TicketPurchaseType.BATTLE)
+        {
+            await _context
+                .BattleTicketPurchaseLogs.Where(l => l.Id == purchaseLogId)
+                .ExecuteUpdateAsync(setters =>
+                    setters.SetProperty(l => l.Reviewed, true).SetProperty(l => l.UpdatedAt, now)
+                );
+        }
+        else
+        {
+            await _context
+                .RefreshTicketPurchaseLogs.Where(l => l.Id == purchaseLogId)
+                .ExecuteUpdateAsync(setters =>
+                    setters.SetProperty(l => l.Reviewed, true).SetProperty(l => l.UpdatedAt, now)
+                );
+        }
+
+        await transaction.CommitAsync();
+        return TicketPurchaseReviewResult.Reviewed;
+    }
+
+    public async Task SetUsedTicketPurchaseTxOutcome(TxId txId, PurchaseStatus outcome)
+    {
+        await _context
+            .UsedTicketPurchaseTxs.Where(u => u.TxId == txId)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(u => u.Outcome, outcome));
+    }
+
+    public async Task<bool> TryUpdateInProgressBattleTicketPurchaseLog(
+        int purchaseLogId,
+        PurchaseStatus? purchaseStatus = null,
+        TxStatus? txStatus = null,
+        string? exceptionNames = null,
+        decimal? amountPaid = null
+    )
+    {
+        var now = DateTime.UtcNow;
+        var rows = await _context
+            .BattleTicketPurchaseLogs.Where(l =>
+                l.Id == purchaseLogId
+                && (
+                    l.PurchaseStatus == PurchaseStatus.PENDING
+                    || l.PurchaseStatus == PurchaseStatus.TRACKING
+                )
+            )
+            .ExecuteUpdateAsync(setters =>
+                setters
+                    .SetProperty(l => l.PurchaseStatus, l => purchaseStatus ?? l.PurchaseStatus)
+                    .SetProperty(l => l.TxStatus, l => txStatus ?? l.TxStatus)
+                    .SetProperty(l => l.ExceptionNames, l => exceptionNames ?? l.ExceptionNames)
+                    .SetProperty(l => l.AmountPaid, l => amountPaid ?? l.AmountPaid)
+                    .SetProperty(l => l.UpdatedAt, now)
+            );
+        return rows > 0;
+    }
+
+    public async Task<bool> TryUpdateInProgressRefreshTicketPurchaseLog(
+        int purchaseLogId,
+        PurchaseStatus? purchaseStatus = null,
+        TxStatus? txStatus = null,
+        string? exceptionNames = null,
+        decimal? amountPaid = null
+    )
+    {
+        var now = DateTime.UtcNow;
+        var rows = await _context
+            .RefreshTicketPurchaseLogs.Where(l =>
+                l.Id == purchaseLogId
+                && (
+                    l.PurchaseStatus == PurchaseStatus.PENDING
+                    || l.PurchaseStatus == PurchaseStatus.TRACKING
+                )
+            )
+            .ExecuteUpdateAsync(setters =>
+                setters
+                    .SetProperty(l => l.PurchaseStatus, l => purchaseStatus ?? l.PurchaseStatus)
+                    .SetProperty(l => l.TxStatus, l => txStatus ?? l.TxStatus)
+                    .SetProperty(l => l.ExceptionNames, l => exceptionNames ?? l.ExceptionNames)
+                    .SetProperty(l => l.AmountPaid, l => amountPaid ?? l.AmountPaid)
+                    .SetProperty(l => l.UpdatedAt, now)
+            );
+        return rows > 0;
     }
 
     public async Task<BattleTicketPurchaseLog> UpdateBattleTicketPurchaseLog(
@@ -642,10 +923,49 @@ public class TicketRepository : ITicketRepository
     {
         return await _context
             .BattleTicketPurchaseLogs.Where(log =>
-                log.PurchaseStatus != PurchaseStatus.PENDING
-                && log.PurchaseStatus != PurchaseStatus.TRACKING
-                && log.PurchaseStatus != PurchaseStatus.SUCCESS
+                !NotReviewedStatuses.Contains(log.PurchaseStatus)
                 && log.Reviewed == null
+                // The tx bought tickets, through this or another purchase log.
+                && !_context.BattleTicketPurchaseLogs.Any(o =>
+                    o.TxId == log.TxId && o.PurchaseStatus == PurchaseStatus.SUCCESS
+                )
+                && !_context.RefreshTicketPurchaseLogs.Any(o =>
+                    o.TxId == log.TxId && o.PurchaseStatus == PurchaseStatus.SUCCESS
+                )
+                // The tx settled a purchase other than this one, which is the one to review.
+                && !_context.UsedTicketPurchaseTxs.Any(u =>
+                    u.TxId == log.TxId
+                    && (
+                        u.Outcome == PurchaseStatus.SUCCESS
+                        || u.TicketType != TicketPurchaseType.BATTLE
+                        || u.PurchaseLogId != log.Id
+                    )
+                )
+                // A tx without a used-tx record, i.e. only failed logs from before that table,
+                // is listed once: through its earliest such log, by creation time, battle
+                // before refresh on a tie, then by id.
+                && (
+                    _context.UsedTicketPurchaseTxs.Any(u => u.TxId == log.TxId)
+                    || !(
+                        _context.BattleTicketPurchaseLogs.Any(o =>
+                            o.TxId == log.TxId
+                            && o.Reviewed == null
+                            && !NotReviewedStatuses.Contains(o.PurchaseStatus)
+                            && (
+                                o.CreatedAt < log.CreatedAt
+                                    || (o.CreatedAt == log.CreatedAt && o.Id < log.Id)
+                            )
+                        )
+                        || _context.RefreshTicketPurchaseLogs.Any(o =>
+                            o.TxId == log.TxId
+                            && o.Reviewed == null
+                            && !NotReviewedStatuses.Contains(o.PurchaseStatus)
+                            && (
+                                o.CreatedAt < log.CreatedAt
+                            )
+                        )
+                    )
+                )
             )
             .ToListAsync();
     }
@@ -654,10 +974,49 @@ public class TicketRepository : ITicketRepository
     {
         return await _context
             .RefreshTicketPurchaseLogs.Where(log =>
-                log.PurchaseStatus != PurchaseStatus.PENDING
-                && log.PurchaseStatus != PurchaseStatus.TRACKING
-                && log.PurchaseStatus != PurchaseStatus.SUCCESS
+                !NotReviewedStatuses.Contains(log.PurchaseStatus)
                 && log.Reviewed == null
+                // The tx bought tickets, through this or another purchase log.
+                && !_context.BattleTicketPurchaseLogs.Any(o =>
+                    o.TxId == log.TxId && o.PurchaseStatus == PurchaseStatus.SUCCESS
+                )
+                && !_context.RefreshTicketPurchaseLogs.Any(o =>
+                    o.TxId == log.TxId && o.PurchaseStatus == PurchaseStatus.SUCCESS
+                )
+                // The tx settled a purchase other than this one, which is the one to review.
+                && !_context.UsedTicketPurchaseTxs.Any(u =>
+                    u.TxId == log.TxId
+                    && (
+                        u.Outcome == PurchaseStatus.SUCCESS
+                        || u.TicketType != TicketPurchaseType.REFRESH
+                        || u.PurchaseLogId != log.Id
+                    )
+                )
+                // A tx without a used-tx record, i.e. only failed logs from before that table,
+                // is listed once: through its earliest such log, by creation time, battle
+                // before refresh on a tie, then by id.
+                && (
+                    _context.UsedTicketPurchaseTxs.Any(u => u.TxId == log.TxId)
+                    || !(
+                        _context.BattleTicketPurchaseLogs.Any(o =>
+                            o.TxId == log.TxId
+                            && o.Reviewed == null
+                            && !NotReviewedStatuses.Contains(o.PurchaseStatus)
+                            && (
+                                o.CreatedAt <= log.CreatedAt
+                            )
+                        )
+                        || _context.RefreshTicketPurchaseLogs.Any(o =>
+                            o.TxId == log.TxId
+                            && o.Reviewed == null
+                            && !NotReviewedStatuses.Contains(o.PurchaseStatus)
+                            && (
+                                o.CreatedAt < log.CreatedAt
+                                    || (o.CreatedAt == log.CreatedAt && o.Id < log.Id)
+                            )
+                        )
+                    )
+                )
             )
             .ToListAsync();
     }

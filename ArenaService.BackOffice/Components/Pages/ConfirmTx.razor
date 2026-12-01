@@ -58,6 +58,10 @@ else
     </table>
 
     <h4>🎟️ Ticket Purchase Transactions to Review</h4>
+    @if (ticketReviewError is not null)
+    {
+        <div class="alert alert-warning">@ticketReviewError</div>
+    }
     <table class="table">
         <thead>
             <tr>
@@ -68,8 +72,8 @@ else
                 <th>Tx ID</th>
                 <th>Tx Status</th>
                 <th>Purchase Status</th>
-                <th>Reviewed</th>
                 <th>Exception Names</th>
+                <th>Reviewed</th>
                 <th>Action</th>
             </tr>
         </thead>
@@ -87,7 +91,7 @@ else
                     <td>@ticket.ExceptionNames</td>
                     <td>@(ticket.Reviewed?.ToString() ?? "❌")</td>
                     <td>
-                        <button class="btn btn-success" @onclick="() => MarkTicketAsReviewed(ticket.Id)">
+                        <button class="btn btn-success" @onclick="() => MarkTicketAsReviewed(ticket)">
                             Mark as Reviewed
                         </button>
                     </td>
@@ -101,6 +105,7 @@ else
     private List<Battle> battlesToReview = new();
     private List<TicketPurchaseLog> ticketPurchasesToReview = new();
     private bool loading = true;
+    private string? ticketReviewError;
 
     protected override async Task OnInitializedAsync()
     {
@@ -135,12 +140,24 @@ else
         }
     }
 
-    private async Task MarkTicketAsReviewed(int purchaseLogId)
+    private async Task MarkTicketAsReviewed(TicketPurchaseLog ticket)
     {
         try
         {
-            await TicketRepo.UpdateBattleTicketPurchaseLog(purchaseLogId, log => log.Reviewed = true);
-            ticketPurchasesToReview.RemoveAll(tp => tp.Id == purchaseLogId);
+            var ticketType = ticket is BattleTicketPurchaseLog
+                ? TicketPurchaseType.BATTLE
+                : TicketPurchaseType.REFRESH;
+            var result = await TicketRepo.MarkTicketPurchaseReviewedAsync(ticketType, ticket.Id);
+            ticketReviewError = result == TicketPurchaseReviewResult.Reviewed
+                ? null
+                : ArenaService.BackOffice.Controllers.ConfirmTxController.DescribeRejectedReview(
+                    ticket.Id,
+                    result
+                );
+            if (result != TicketPurchaseReviewResult.NotFound)
+            {
+                ticketPurchasesToReview.Remove(ticket);
+            }
         }
         catch (Exception ex)
         {

@@ -11,4 +11,5 @@ public enum PurchaseStatus
     TX_FAILED,
     SUCCESS,
     NO_REMAINING_PURCHASE_COUNT,
+    INVALID_SENDER,
 }

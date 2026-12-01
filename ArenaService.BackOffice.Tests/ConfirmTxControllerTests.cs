@@ -2,6 +2,7 @@ using ArenaService.BackOffice.Controllers;
 using ArenaService.BackOffice.Models;
 using ArenaService.Shared.Models;
 using ArenaService.Shared.Models.BattleTicket;
+using ArenaService.Shared.Models.Enums;
 using ArenaService.Shared.Models.RefreshTicket;
 using ArenaService.Shared.Repositories;
 using Libplanet.Crypto;
@@ -77,43 +78,53 @@ public class ConfirmTxControllerTests
     }
 
     [Theory]
-    [InlineData("battle")]
-    [InlineData("BATTLE")]
-    public async Task MarkTicketPurchaseAsReviewed_WithBattleType_ShouldUpdateBattleLog(string type)
+    [InlineData("battle", TicketPurchaseType.BATTLE)]
+    [InlineData("BATTLE", TicketPurchaseType.BATTLE)]
+    [InlineData("refresh", TicketPurchaseType.REFRESH)]
+    [InlineData("Refresh", TicketPurchaseType.REFRESH)]
+    public async Task MarkTicketPurchaseAsReviewed_MarksTheLogOfThatType(
+        string type,
+        TicketPurchaseType ticketType
+    )
     {
         _ticketRepo
-            .Setup(r => r.UpdateBattleTicketPurchaseLog(5, It.IsAny<Action<BattleTicketPurchaseLog>>()))
-            .ReturnsAsync(new BattleTicketPurchaseLog { Id = 5 });
+            .Setup(r => r.MarkTicketPurchaseReviewedAsync(ticketType, 5))
+            .ReturnsAsync(TicketPurchaseReviewResult.Reviewed);
 
         Assert.IsType<OkObjectResult>((await _controller.MarkTicketPurchaseAsReviewed(5, type)).Result);
+        _ticketRepo.Verify(r => r.MarkTicketPurchaseReviewedAsync(ticketType, 5), Times.Once);
         _ticketRepo.Verify(
-            r => r.UpdateBattleTicketPurchaseLog(5, It.IsAny<Action<BattleTicketPurchaseLog>>()),
-            Times.Once
-        );
-        _ticketRepo.Verify(
-            r => r.UpdateRefreshTicketPurchaseLog(It.IsAny<int>(), It.IsAny<Action<RefreshTicketPurchaseLog>>()),
+            r => r.MarkTicketPurchaseReviewedAsync(It.IsNotIn(ticketType), It.IsAny<int>()),
             Times.Never
         );
     }
 
     [Theory]
-    [InlineData("refresh")]
-    [InlineData("Refresh")]
-    public async Task MarkTicketPurchaseAsReviewed_WithRefreshType_ShouldUpdateRefreshLog(string type)
+    [InlineData(TicketPurchaseReviewResult.TxBoughtTickets)]
+    [InlineData(TicketPurchaseReviewResult.TxSettledByAnotherPurchase)]
+    public async Task MarkTicketPurchaseAsReviewed_WhenTheTxIsAccountedFor_ReturnsConflict(
+        TicketPurchaseReviewResult result
+    )
     {
         _ticketRepo
-            .Setup(r => r.UpdateRefreshTicketPurchaseLog(6, It.IsAny<Action<RefreshTicketPurchaseLog>>()))
-            .ReturnsAsync(new RefreshTicketPurchaseLog { Id = 6 });
+            .Setup(r => r.MarkTicketPurchaseReviewedAsync(TicketPurchaseType.BATTLE, 8))
+            .ReturnsAsync(result);
 
-        Assert.IsType<OkObjectResult>((await _controller.MarkTicketPurchaseAsReviewed(6, type)).Result);
-        _ticketRepo.Verify(
-            r => r.UpdateRefreshTicketPurchaseLog(6, It.IsAny<Action<RefreshTicketPurchaseLog>>()),
-            Times.Once
-        );
-        _ticketRepo.Verify(
-            r => r.UpdateBattleTicketPurchaseLog(It.IsAny<int>(), It.IsAny<Action<BattleTicketPurchaseLog>>()),
-            Times.Never
-        );
+        var response = await _controller.MarkTicketPurchaseAsReviewed(8, "battle");
+
+        Assert.IsType<ConflictObjectResult>(response.Result);
+    }
+
+    [Fact]
+    public async Task MarkTicketPurchaseAsReviewed_WhenNotFound_ReturnsNotFound()
+    {
+        _ticketRepo
+            .Setup(r => r.MarkTicketPurchaseReviewedAsync(TicketPurchaseType.REFRESH, 9))
+            .ReturnsAsync(TicketPurchaseReviewResult.NotFound);
+
+        var response = await _controller.MarkTicketPurchaseAsReviewed(9, "refresh");
+
+        Assert.IsType<NotFoundObjectResult>(response.Result);
     }
 
     [Fact]
@@ -123,11 +134,7 @@ public class ConfirmTxControllerTests
 
         Assert.IsType<BadRequestObjectResult>(result.Result);
         _ticketRepo.Verify(
-            r => r.UpdateBattleTicketPurchaseLog(It.IsAny<int>(), It.IsAny<Action<BattleTicketPurchaseLog>>()),
-            Times.Never
-        );
-        _ticketRepo.Verify(
-            r => r.UpdateRefreshTicketPurchaseLog(It.IsAny<int>(), It.IsAny<Action<RefreshTicketPurchaseLog>>()),
+            r => r.MarkTicketPurchaseReviewedAsync(It.IsAny<TicketPurchaseType>(), It.IsAny<int>()),
             Times.Never
         );
     }

@@ -13,6 +13,7 @@ using ArenaService.Utils;
 using Bencodex;
 using Bencodex.Types;
 using Libplanet.Crypto;
+using Libplanet.Types.Assets;
 using Libplanet.Types.Tx;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
@@ -32,6 +33,7 @@ public class PurchaseRefreshTicketProcessor
     private readonly ITicketRepository _ticketRepo;
     private readonly ISeasonRepository _seasonRepo;
     private readonly ITxTrackingService _txTrackingService;
+    private readonly IGoldCurrencyProvider _goldCurrencyProvider;
     private readonly ArenaDbContext _dbContext;
 
     public PurchaseRefreshTicketProcessor(
@@ -40,6 +42,7 @@ public class PurchaseRefreshTicketProcessor
         ITicketRepository ticketRepo,
         ISeasonRepository seasonRepo,
         ITxTrackingService txTrackingService,
+        IGoldCurrencyProvider goldCurrencyProvider,
         IOptions<OpsConfigOptions> options,
         ArenaDbContext dbContext
     )
@@ -49,6 +52,7 @@ public class PurchaseRefreshTicketProcessor
         _ticketRepo = ticketRepo;
         _seasonRepo = seasonRepo;
         _txTrackingService = txTrackingService;
+        _goldCurrencyProvider = goldCurrencyProvider;
         _recipientAddress = new Address(options.Value.RecipientAddress);
         _dbContext = dbContext;
     }
@@ -64,147 +68,96 @@ public class PurchaseRefreshTicketProcessor
             return $"Not found purchase log {purchaseLogId}";
         }
 
+        // Hangfire can run a job again, e.g. on retry or after a worker restart. Only a log
+        // that has not reached a final status is processed.
+        if (
+            purchaseLog.PurchaseStatus
+            is not (PurchaseStatus.PENDING or PurchaseStatus.TRACKING)
+        )
+        {
+            return $"Already processed: {purchaseLog.PurchaseStatus}";
+        }
+
         var season = await _seasonRepo.GetSeasonAsync(
             purchaseLog.SeasonId,
             q => q.Include(s => s.RefreshTicketPolicy)
         );
 
-        // Initial validation for purchase limits
-        var refreshTicketStatusPerRound = await _ticketRepo.GetRefreshTicketStatusPerRound(
-            purchaseLog.RoundId,
-            purchaseLog.AvatarAddress
-        );
-
-        if (refreshTicketStatusPerRound is not null)
+        // The purchase limit, the payment and whether the tx was already used are all
+        // checked once the payer is confirmed, when the purchase is settled (see
+        // SettlePaymentAsync). Other claims of the same tx, in flight or rejected,
+        // therefore never block this one, and a claim by anyone but the payer ends as
+        // INVALID_SENDER, never as a duplicate.
+        if (!await UpdateInProgressAsync(purchaseLog, PurchaseStatus.TRACKING))
         {
-            if (
-                refreshTicketStatusPerRound.PurchaseCount + purchaseLog.PurchaseCount
-                > season.RefreshTicketPolicy.MaxPurchasableTicketsPerRound
-            )
-            {
-                await _ticketRepo.UpdateRefreshTicketPurchaseLog(
-                    purchaseLog,
-                    rtpl =>
-                    {
-                        rtpl.PurchaseStatus = PurchaseStatus.NO_REMAINING_PURCHASE_COUNT;
-                    }
-                );
-                return "NO_REMAINING_PURCHASE_COUNT";
-            }
+            return "Already processed";
         }
-        else if (purchaseLog.PurchaseCount > season.RefreshTicketPolicy.MaxPurchasableTicketsPerRound)
-        {
-            await _ticketRepo.UpdateRefreshTicketPurchaseLog(
-                purchaseLog,
-                rtpl =>
-                {
-                    rtpl.PurchaseStatus = PurchaseStatus.NO_REMAINING_PURCHASE_COUNT;
-                }
-            );
-            return "NO_REMAINING_PURCHASE_COUNT";
-        }
-
-        if (!await ValidateUsedTxId(purchaseLog.TxId, purchaseLogId))
-        {
-            await _ticketRepo.UpdateRefreshTicketPurchaseLog(
-                purchaseLog,
-                rtpl =>
-                {
-                    rtpl.PurchaseStatus = PurchaseStatus.DUPLICATE_TRANSACTION;
-                }
-            );
-            return $"{purchaseLog.TxId} is used tx";
-        }
-
-        await _ticketRepo.UpdateRefreshTicketPurchaseLog(
-            purchaseLog,
-            rtpl =>
-            {
-                rtpl.PurchaseStatus = PurchaseStatus.TRACKING;
-            }
-        );
 
         await _txTrackingService.TrackTransactionAsync(
             purchaseLog.TxId,
             async status =>
             {
-                await _ticketRepo.UpdateRefreshTicketPurchaseLog(
-                    purchaseLog,
-                    rtpl =>
-                    {
-                        rtpl.TxStatus = status.ToModelTxStatus();
-                    }
-                );
+                await UpdateInProgressAsync(purchaseLog, txStatus: status.ToModelTxStatus());
             },
             async successResponse =>
             {
-                var taActionValue = await FetchAndSearchTransferAssetAction(purchaseLog.TxId);
+                var (taActionValue, txSigner) = await FetchAndSearchTransferAssetAction(
+                    purchaseLog.TxId
+                );
 
                 if (taActionValue is null)
                 {
-                    await _ticketRepo.UpdateRefreshTicketPurchaseLog(
+                    await UpdateInProgressAsync(
                         purchaseLog,
-                        rtpl =>
-                        {
-                            rtpl.PurchaseStatus = PurchaseStatus.NOT_FOUND_TRANSFER_ASSETS_ACTION;
-                        }
+                        PurchaseStatus.NOT_FOUND_TRANSFER_ASSETS_ACTION
                     );
                     processResult = $"Not found tx for {purchaseLog.TxId}";
+                    return;
                 }
-                else
+
+                var payer = TicketPaymentValidator.ValidatePayer(
+                    taActionValue,
+                    txSigner,
+                    purchaseLog.AvatarAddress,
+                    _recipientAddress
+                );
+                if (payer != TicketPaymentValidationResult.Valid)
                 {
-                    if (taActionValue!.Recipient != _recipientAddress)
-                    {
-                        await _ticketRepo.UpdateRefreshTicketPurchaseLog(
-                            purchaseLog,
-                            rtpl =>
-                            {
-                                rtpl.PurchaseStatus = PurchaseStatus.INVALID_RECIPIENT;
-                            }
-                        );
-                        processResult = $"{_recipientAddress} is not ops address";
-                    }
-                    else
-                    {
-                        var requiredAmount = await CalcRequiredAmount(
-                            season,
-                            purchaseLog.RoundId,
-                            purchaseLog.AvatarAddress,
-                            purchaseLog.PurchaseCount
-                        );
-
-                        if (!ValidateCostPaid(taActionValue, requiredAmount))
-                        {
-                            await _ticketRepo.UpdateRefreshTicketPurchaseLog(
-                                purchaseLog,
-                                rtpl =>
-                                {
-                                    rtpl.PurchaseStatus = PurchaseStatus.INSUFFICIENT_PAYMENT;
-                                }
+                    // Not a payment by the purchaser to the ops address. The tx is not marked
+                    // as used, so such a claim can never take a tx away from its payer. Why
+                    // it was rejected is kept in ExceptionNames, which the back office shows.
+                    var (status, reason) =
+                        payer == TicketPaymentValidationResult.InvalidRecipient
+                            ? (
+                                PurchaseStatus.INVALID_RECIPIENT,
+                                $"InvalidRecipient: sent to {taActionValue.Recipient}"
+                            )
+                            : (
+                                PurchaseStatus.INVALID_SENDER,
+                                $"InvalidSender: tx signer {txSigner}, transfer sender {taActionValue.Sender}"
                             );
-
-                            processResult =
-                                $"Insufficient payment. paid: {taActionValue.Amount} required: {requiredAmount}";
-                        }
-                        else
-                        {
-                            processResult = await ProcessTicketPurchaseAsync(season, purchaseLog, requiredAmount);
-                        }
-                    }
+                    await UpdateInProgressAsync(purchaseLog, status, exceptionNames: reason);
+                    processResult = reason;
+                    return;
                 }
+
+                var goldCurrency = await _goldCurrencyProvider.GetGoldCurrencyAsync();
+                processResult = await SettlePaymentAsync(
+                    season,
+                    purchaseLog,
+                    taActionValue,
+                    goldCurrency
+                );
             },
             async failureResponse =>
             {
-                await _ticketRepo.UpdateRefreshTicketPurchaseLog(
+                await UpdateInProgressAsync(
                     purchaseLog,
-                    rtpl =>
-                    {
-                        rtpl.TxStatus = Shared.Models.Enums.TxStatus.FAILURE;
-                        rtpl.PurchaseStatus = PurchaseStatus.TX_FAILED;
-                        rtpl.ExceptionNames = failureResponse.ExceptionNames is not null
-                            ? string.Join(", ", failureResponse.ExceptionNames)
-                            : null;
-                    }
+                    PurchaseStatus.TX_FAILED,
+                    Shared.Models.Enums.TxStatus.FAILURE,
+                    failureResponse.ExceptionNames is not null
+                        ? string.Join(", ", failureResponse.ExceptionNames)
+                        : null
                 );
                 processResult = "tx failed";
             },
@@ -217,7 +170,10 @@ public class PurchaseRefreshTicketProcessor
         return processResult;
     }
 
-    private async Task<TransferAssetsActionValue?> FetchAndSearchTransferAssetAction(TxId txId)
+    private async Task<(
+        TransferAssetsActionValue? ActionValue,
+        Address Signer
+    )> FetchAndSearchTransferAssetAction(TxId txId)
     {
         var txResponse = await RetryUtility.RetryAsync(
             async () =>
@@ -241,13 +197,16 @@ public class PurchaseRefreshTicketProcessor
             }
         );
 
-        foreach (var actionResponse in txResponse!.Data!.Transaction.GetTx!.Actions)
+        var tx = txResponse!.Data!.Transaction.GetTx!;
+        var signer = new Address(tx.Signer);
+
+        foreach (var actionResponse in tx.Actions)
         {
             var action = Codec.Decode(Convert.FromHexString(actionResponse!.Raw));
 
             if (TransferAssetsActionParser.TryParseActionPayload(action, out var taActionValue))
             {
-                return taActionValue;
+                return (taActionValue, signer);
             }
             else
             {
@@ -255,43 +214,20 @@ public class PurchaseRefreshTicketProcessor
             }
         }
 
-        return null;
+        return (null, signer);
     }
 
-    private bool ValidateCostPaid(TransferAssetsActionValue taActionValue, decimal requiredAmount)
-    {
-        if (taActionValue.Amount.Currency.Ticker == "NCG")
-        {
-            decimal calculatedAmount = decimal.Parse(
-                taActionValue.Amount.GetQuantityString(),
-                CultureInfo.InvariantCulture
-            );
+    private static string DescribeUsedTx(UsedTicketPurchaseTx? usedTx) =>
+        usedTx is null
+            ? "DuplicateTransaction: tx already used"
+            : $"DuplicateTransaction: tx already used by {usedTx.TicketType} purchase log "
+                + $"{usedTx.PurchaseLogId} ({usedTx.Outcome})";
 
-            if (Math.Abs(calculatedAmount - requiredAmount) < 0.0001m)
-            {
-                return true;
-            }
-            else
-            {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
-    private async Task<bool> ValidateUsedTxId(TxId txId, int purchaseLogId)
-    {
-        var battleTicketPurchaseLog = await _ticketRepo.GetBattleTicketPurchaseLogByTxId(
-            txId,
-            null
-        );
-        var refreshTicketPurchaseLog = await _ticketRepo.GetRefreshTicketPurchaseLogByTxId(
-            txId,
-            purchaseLogId
-        );
-        return battleTicketPurchaseLog is null && refreshTicketPurchaseLog is null;
-    }
+    private static bool IsUsedBy(
+        UsedTicketPurchaseTx usedTx,
+        RefreshTicketPurchaseLog purchaseLog
+    ) =>
+        usedTx.TicketType == TicketPurchaseType.REFRESH && usedTx.PurchaseLogId == purchaseLog.Id;
 
     private async Task<decimal> CalcRequiredAmount(
         Season season,
@@ -355,44 +291,201 @@ public class PurchaseRefreshTicketProcessor
         return true;
     }
 
-    private async Task<string> ProcessTicketPurchaseAsync(
+    /// <summary>
+    /// Whether buying the log's tickets stays within the round purchase limit. The grant
+    /// itself re-checks it with a conditional update (see UpdateTicket).
+    /// </summary>
+    private async Task<bool> WithinPurchaseLimitsAsync(
         Season season,
-        RefreshTicketPurchaseLog purchaseLog,
-        decimal requiredAmount
+        RefreshTicketPurchaseLog purchaseLog
     )
     {
-        using var transaction = await _dbContext.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted);
-        try
+        var perRound = await _ticketRepo.GetRefreshTicketStatusPerRound(
+            purchaseLog.RoundId,
+            purchaseLog.AvatarAddress
+        );
+
+        return (perRound?.PurchaseCount ?? 0) + purchaseLog.PurchaseCount
+            <= season.RefreshTicketPolicy.MaxPurchasableTicketsPerRound;
+    }
+
+    /// <summary>
+    /// Settles a payment whose payer is confirmed. The outcome (tickets granted, a wrong
+    /// currency or amount, or over the purchase limit) is written in one DB transaction
+    /// together with the tx's used-tx record. A tx therefore settles exactly one purchase:
+    /// any later claim of it is a duplicate, and if the purchase did not succeed it is the
+    /// only one that may be refunded.
+    /// </summary>
+    private async Task<string> SettlePaymentAsync(
+        Season season,
+        RefreshTicketPurchaseLog purchaseLog,
+        TransferAssetsActionValue transfer,
+        Currency goldCurrency
+    )
+    {
+        const string grantSavepoint = "grant";
+        PurchaseStatus outcome;
+        string? reason = null;
+        decimal? amountPaid = null;
+
+        await using (
+            var transaction = await _dbContext.Database.BeginTransactionAsync(
+                IsolationLevel.ReadCommitted
+            )
+        )
         {
-            var updated = await UpdateTicket(season, purchaseLog);
-            if (!updated)
+            if (await WithinPurchaseLimitsAsync(season, purchaseLog))
             {
-                await _ticketRepo.UpdateRefreshTicketPurchaseLog(
-                    purchaseLog,
-                    rtpl =>
-                    {
-                        rtpl.PurchaseStatus = PurchaseStatus.NO_REMAINING_PURCHASE_COUNT;
-                    }
+                var requiredAmount = await CalcRequiredAmount(
+                    season,
+                    purchaseLog.RoundId,
+                    purchaseLog.AvatarAddress,
+                    purchaseLog.PurchaseCount
                 );
-                await transaction.RollbackAsync();
-                return "MAX_TICKETS_REACHED";
+                var payment = TicketPaymentValidator.ValidatePayment(
+                    transfer,
+                    goldCurrency,
+                    requiredAmount
+                );
+                if (payment == TicketPaymentValidationResult.Valid)
+                {
+                    outcome = PurchaseStatus.SUCCESS;
+                    amountPaid = requiredAmount;
+                }
+                else
+                {
+                    // InvalidCurrency is reported as INSUFFICIENT_PAYMENT: nothing was paid in
+                    // the gold currency, and existing clients already know this status.
+                    outcome = PurchaseStatus.INSUFFICIENT_PAYMENT;
+                    reason =
+                        $"{payment}: paid {transfer.Amount} in {transfer.Amount.Currency}, required {requiredAmount} in {goldCurrency}";
+                }
+            }
+            else
+            {
+                outcome = PurchaseStatus.NO_REMAINING_PURCHASE_COUNT;
+                reason = NoRemainingReason(purchaseLog);
             }
 
-            await _ticketRepo.UpdateRefreshTicketPurchaseLog(
-                purchaseLog,
-                rtpl =>
+            // A purchase granted by a version without the used-tx table, e.g. one still
+            // running after the migration, has no used-tx record but a SUCCESS log.
+            if (
+                await _ticketRepo.FindSuccessfulPurchaseWithTx(
+                    purchaseLog.TxId,
+                    TicketPurchaseType.REFRESH,
+                    purchaseLog.Id
+                ) is { } legacyGrant
+            )
+            {
+                await transaction.RollbackAsync();
+                return await RejectAsDuplicateAsync(purchaseLog, legacyGrant);
+            }
+
+            // The tx id is the primary key of the used-tx table, so only one purchase can
+            // settle a tx, across battle and refresh tickets and concurrent or repeated jobs.
+            if (
+                !await _ticketRepo.TryUseTicketPurchaseTx(
+                    purchaseLog.TxId,
+                    TicketPurchaseType.REFRESH,
+                    purchaseLog.Id,
+                    purchaseLog.AvatarAddress,
+                    outcome
+                )
+            )
+            {
+                await transaction.RollbackAsync();
+                return await RejectAsDuplicateAsync(purchaseLog);
+            }
+
+            if (outcome == PurchaseStatus.SUCCESS)
+            {
+                await transaction.CreateSavepointAsync(grantSavepoint);
+                if (!await UpdateTicket(season, purchaseLog))
                 {
-                    rtpl.PurchaseStatus = PurchaseStatus.SUCCESS;
-                    rtpl.AmountPaid = requiredAmount;
+                    // Another purchase used up the limit since the check above.
+                    await transaction.RollbackToSavepointAsync(grantSavepoint);
+                    outcome = PurchaseStatus.NO_REMAINING_PURCHASE_COUNT;
+                    reason = NoRemainingReason(purchaseLog);
+                    amountPaid = null;
+                    await _ticketRepo.SetUsedTicketPurchaseTxOutcome(purchaseLog.TxId, outcome);
                 }
-            );
+            }
+
+            if (
+                !await UpdateInProgressAsync(
+                    purchaseLog,
+                    outcome,
+                    exceptionNames: reason,
+                    amountPaid: amountPaid
+                )
+            )
+            {
+                // The log already has a final status, so nothing is settled.
+                await transaction.RollbackAsync();
+                return "Already processed";
+            }
+
             await transaction.CommitAsync();
-            return "success";
         }
-        catch (Exception)
-        {
-            await transaction.RollbackAsync();
-            throw;
-        }
+
+        return reason ?? "success";
     }
+
+    private async Task<string> RejectAsDuplicateAsync(
+        RefreshTicketPurchaseLog purchaseLog,
+        UsedTicketPurchaseTx? usedBy = null
+    )
+    {
+        var usedTx = usedBy ?? await _ticketRepo.GetUsedTicketPurchaseTx(purchaseLog.TxId);
+        if (usedTx is not null && IsUsedBy(usedTx, purchaseLog))
+        {
+            // Another run of this same job settled the purchase first.
+            return "Already processed";
+        }
+
+        var reason = DescribeUsedTx(usedTx);
+        await UpdateInProgressAsync(
+            purchaseLog,
+            PurchaseStatus.DUPLICATE_TRANSACTION,
+            exceptionNames: reason
+        );
+        return reason;
+    }
+
+    /// <summary>
+    /// Updates the log only while it is PENDING or TRACKING, so a late or repeated run of
+    /// this job cannot overwrite a final status, and keeps the loaded log in step.
+    /// </summary>
+    private async Task<bool> UpdateInProgressAsync(
+        RefreshTicketPurchaseLog purchaseLog,
+        PurchaseStatus? purchaseStatus = null,
+        Shared.Models.Enums.TxStatus? txStatus = null,
+        string? exceptionNames = null,
+        decimal? amountPaid = null
+    )
+    {
+        if (
+            !await _ticketRepo.TryUpdateInProgressRefreshTicketPurchaseLog(
+                purchaseLog.Id,
+                purchaseStatus,
+                txStatus,
+                exceptionNames,
+                amountPaid
+            )
+        )
+        {
+            return false;
+        }
+
+        purchaseLog.PurchaseStatus = purchaseStatus ?? purchaseLog.PurchaseStatus;
+        purchaseLog.TxStatus = txStatus ?? purchaseLog.TxStatus;
+        purchaseLog.ExceptionNames = exceptionNames ?? purchaseLog.ExceptionNames;
+        purchaseLog.AmountPaid = amountPaid ?? purchaseLog.AmountPaid;
+        // The row is already written; the tracked copy must not be saved again.
+        _dbContext.Entry(purchaseLog).State = EntityState.Unchanged;
+        return true;
+    }
+
+    private static string NoRemainingReason(RefreshTicketPurchaseLog purchaseLog) =>
+        $"NoRemainingPurchaseCount: {purchaseLog.PurchaseCount} more tickets exceed the purchase limit";
 }
