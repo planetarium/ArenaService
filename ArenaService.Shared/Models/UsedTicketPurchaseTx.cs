@@ -37,7 +37,9 @@ public class UsedTicketPurchaseTx
 
     /// <summary>
     /// How the purchase that used the tx ended: SUCCESS, INSUFFICIENT_PAYMENT or
-    /// NO_REMAINING_PURCHASE_COUNT. Only a purchase that did not succeed may be refunded.
+    /// NO_REMAINING_PURCHASE_COUNT, or DUPLICATE_TRANSACTION for a failed log from before
+    /// this table that the back office reserved the tx for when reviewing it. Only a
+    /// purchase that did not succeed may be refunded.
     /// </summary>
     [Required]
     public PurchaseStatus Outcome { get; set; } = PurchaseStatus.SUCCESS;

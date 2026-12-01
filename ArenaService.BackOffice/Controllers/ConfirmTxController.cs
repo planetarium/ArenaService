@@ -1,5 +1,6 @@
 using ArenaService.BackOffice.Authentication;
 using ArenaService.BackOffice.Models;
+using ArenaService.Shared.Models.Enums;
 using ArenaService.Shared.Models.Ticket;
 using ArenaService.Shared.Repositories;
 using Microsoft.AspNetCore.Authorization;
@@ -83,7 +84,9 @@ public class ConfirmTxController : ControllerBase
     }
 
     /// <summary>
-    /// Marks a ticket purchase log as reviewed.
+    /// Marks a ticket purchase log as reviewed, e.g. after a refund. For a failed payment the
+    /// tx is first recorded as used by this purchase, so it can no longer buy tickets.
+    /// Returns 409 if the tx bought tickets or is recorded for another purchase.
     /// </summary>
     /// <param name="purchaseLogId">Id of the purchase log.</param>
     /// <param name="type">
@@ -105,26 +108,27 @@ public class ConfirmTxController : ControllerBase
             );
         }
 
-        var isRefresh = string.Equals(type, RefreshTicketType, StringComparison.OrdinalIgnoreCase);
+        var ticketType = string.Equals(type, RefreshTicketType, StringComparison.OrdinalIgnoreCase)
+            ? TicketPurchaseType.REFRESH
+            : TicketPurchaseType.BATTLE;
 
         try
         {
-            if (isRefresh)
-            {
-                await _ticketRepository.UpdateRefreshTicketPurchaseLog(
-                    purchaseLogId,
-                    log => log.Reviewed = true
-                );
-            }
-            else
-            {
-                await _ticketRepository.UpdateBattleTicketPurchaseLog(
-                    purchaseLogId,
-                    log => log.Reviewed = true
-                );
-            }
+            var result = await _ticketRepository.MarkTicketPurchaseReviewedAsync(
+                ticketType,
+                purchaseLogId
+            );
 
-            return Ok(ApiResponse.Ok($"Ticket purchase {purchaseLogId} marked as reviewed."));
+            return result switch
+            {
+                TicketPurchaseReviewResult.Reviewed => Ok(
+                    ApiResponse.Ok($"Ticket purchase {purchaseLogId} marked as reviewed.")
+                ),
+                TicketPurchaseReviewResult.NotFound => NotFound(
+                    ApiResponse.Error($"Ticket purchase {purchaseLogId} not found.")
+                ),
+                _ => Conflict(ApiResponse.Error(DescribeRejectedReview(purchaseLogId, result))),
+            };
         }
         catch (Exception ex)
         {
@@ -137,4 +141,16 @@ public class ConfirmTxController : ControllerBase
             return StatusCode(500, ApiResponse.Error($"Ticket purchase review failed: {ex.Message}"));
         }
     }
+
+    public static string DescribeRejectedReview(
+        int purchaseLogId,
+        TicketPurchaseReviewResult result
+    ) =>
+        result switch
+        {
+            TicketPurchaseReviewResult.TxBoughtTickets =>
+                $"Ticket purchase {purchaseLogId} was not marked: its tx bought tickets, so there is nothing to refund.",
+            _ =>
+                $"Ticket purchase {purchaseLogId} was not marked: its tx is recorded for another purchase, which is the one to review.",
+        };
 }
