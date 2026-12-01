@@ -62,6 +62,12 @@ public abstract class TicketPurchaseTestBase : IAsyncLifetime
 
     protected FakeTxTrackingService Tracking { get; } = new();
 
+    /// <summary>
+    /// Awaited by a purchase job when it loads the season, after it loaded its purchase log
+    /// and before it writes TRACKING.
+    /// </summary>
+    protected Func<Task>? BeforeSeasonLoad { get; set; }
+
     protected Season Season { get; private set; } = null!;
 
     protected Round Round { get; private set; } = null!;
@@ -227,7 +233,7 @@ public abstract class TicketPurchaseTestBase : IAsyncLifetime
             NullLogger<PurchaseBattleTicketProcessor>.Instance,
             CreateHeadlessClient(),
             new TicketRepository(context),
-            new SeasonRepository(context),
+            CreateSeasonRepository(context),
             Tracking,
             GoldCurrency.Object,
             Microsoft.Extensions.Options.Options.Create(CreateOpsConfig()),
@@ -244,7 +250,7 @@ public abstract class TicketPurchaseTestBase : IAsyncLifetime
             NullLogger<PurchaseRefreshTicketProcessor>.Instance,
             CreateHeadlessClient(),
             new TicketRepository(context),
-            new SeasonRepository(context),
+            CreateSeasonRepository(context),
             Tracking,
             GoldCurrency.Object,
             Microsoft.Extensions.Options.Options.Create(CreateOpsConfig()),
@@ -323,8 +329,15 @@ public abstract class TicketPurchaseTestBase : IAsyncLifetime
         await context.SaveChangesAsync();
     }
 
-    /// <summary>Records that <paramref name="avatar"/> already bought battle tickets.</summary>
-    protected async Task SetBattleTicketsPurchasedAsync(Address avatar, int count)
+    /// <summary>
+    /// Records that <paramref name="avatar"/> already bought <paramref name="count"/> battle
+    /// tickets in this round and <paramref name="seasonCount"/> (default the same) this season.
+    /// </summary>
+    protected async Task SetBattleTicketsPurchasedAsync(
+        Address avatar,
+        int count,
+        int? seasonCount = null
+    )
     {
         await using var context = CreateContext();
         context.BattleTicketStatusesPerRound.Add(
@@ -344,7 +357,7 @@ public abstract class TicketPurchaseTestBase : IAsyncLifetime
                 SeasonId = Season.Id,
                 AvatarAddress = avatar,
                 BattleTicketPolicyId = Season.BattleTicketPolicyId,
-                PurchaseCount = count,
+                PurchaseCount = seasonCount ?? count,
             }
         );
         await context.SaveChangesAsync();
@@ -356,6 +369,32 @@ public abstract class TicketPurchaseTestBase : IAsyncLifetime
         await using var context = CreateContext();
         return await context.UsedTicketPurchaseTxs.AsNoTracking()
             .SingleOrDefaultAsync(u => u.TxId == txId);
+    }
+
+    private ISeasonRepository CreateSeasonRepository(ArenaDbContext context)
+    {
+        var real = new SeasonRepository(context);
+        if (BeforeSeasonLoad is not { } hook)
+        {
+            return real;
+        }
+
+        var hooked = new Mock<ISeasonRepository>(MockBehavior.Strict);
+        hooked
+            .Setup(r =>
+                r.GetSeasonAsync(
+                    It.IsAny<int>(),
+                    It.IsAny<Func<IQueryable<Season>, IQueryable<Season>>?>()
+                )
+            )
+            .Returns(
+                async (int id, Func<IQueryable<Season>, IQueryable<Season>>? include) =>
+                {
+                    await hook();
+                    return await real.GetSeasonAsync(id, include);
+                }
+            );
+        return hooked.Object;
     }
 
     private static OpsConfigOptions CreateOpsConfig() =>

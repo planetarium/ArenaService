@@ -45,6 +45,41 @@ public class LateJobRunTests : TicketPurchaseTestBase
         Assert.Equal(0, await RefreshTicketsPurchasedAsync(avatar));
     }
 
+    [Fact]
+    public async Task Battle_RunThatLoadedTheLogBeforeAnotherSettledIt_StopsWithoutWriting()
+    {
+        var agent = new PrivateKey().Address;
+        var avatar = await JoinAsync(agent);
+        var logId = await AddBattleLogAsync(avatar, AddPayment(agent, 1m));
+        var calls = 0;
+        var lateRunWaiting = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var otherRunDone = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        // The first run loads the log while it is PENDING and waits before writing TRACKING.
+        BeforeSeasonLoad = async () =>
+        {
+            if (Interlocked.Increment(ref calls) == 1)
+            {
+                lateRunWaiting.SetResult();
+                await otherRunDone.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            }
+        };
+
+        var lateRun = RunBattleAsync(logId);
+        await lateRunWaiting.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.Equal("success", await RunBattleAsync(logId));
+        otherRunDone.SetResult();
+
+        Assert.Equal("Already processed", await lateRun);
+        var log = await GetBattleLogAsync(logId);
+        Assert.Equal(PurchaseStatus.SUCCESS, log.PurchaseStatus);
+        Assert.Equal(1m, log.AmountPaid);
+        Assert.Equal(1, await BattleTicketsPurchasedAsync(avatar));
+    }
+
     /// <summary>
     /// Starts a run that stops right before its first tx status update, lets a second run
     /// of the same job finish, then lets the first run continue.
