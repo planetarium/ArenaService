@@ -389,6 +389,20 @@ public class PurchaseRefreshTicketProcessor
                 reason = NoRemainingReason(purchaseLog);
             }
 
+            // A purchase granted by a version without the used-tx table, e.g. one still
+            // running after the migration, has no used-tx record but a SUCCESS log.
+            if (
+                await _ticketRepo.FindSuccessfulPurchaseWithTx(
+                    purchaseLog.TxId,
+                    TicketPurchaseType.REFRESH,
+                    purchaseLog.Id
+                ) is { } legacyGrant
+            )
+            {
+                await transaction.RollbackAsync();
+                return await RejectAsDuplicateAsync(purchaseLog, legacyGrant);
+            }
+
             // The tx id is the primary key of the used-tx table, so only one purchase can
             // settle a tx, across battle and refresh tickets and concurrent or repeated jobs.
             if (
@@ -434,9 +448,12 @@ public class PurchaseRefreshTicketProcessor
         return reason ?? "success";
     }
 
-    private async Task<string> RejectAsDuplicateAsync(RefreshTicketPurchaseLog purchaseLog)
+    private async Task<string> RejectAsDuplicateAsync(
+        RefreshTicketPurchaseLog purchaseLog,
+        UsedTicketPurchaseTx? usedBy = null
+    )
     {
-        var usedTx = await _ticketRepo.GetUsedTicketPurchaseTx(purchaseLog.TxId);
+        var usedTx = usedBy ?? await _ticketRepo.GetUsedTicketPurchaseTx(purchaseLog.TxId);
         if (usedTx is not null && IsUsedBy(usedTx, purchaseLog))
         {
             // Another run of this same job settled the purchase first.

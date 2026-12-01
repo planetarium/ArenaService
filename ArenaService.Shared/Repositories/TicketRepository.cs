@@ -90,6 +90,17 @@ public interface ITicketRepository
     /// <summary>Changes the recorded outcome of a used tx.</summary>
     Task SetUsedTicketPurchaseTxOutcome(TxId txId, PurchaseStatus outcome);
 
+    /// <summary>
+    /// Returns a battle or refresh purchase other than the given one that bought tickets with
+    /// <paramref name="txId"/>, or null. Such a purchase has no used-tx record if it was
+    /// granted by a version without that table, e.g. one still running after the migration.
+    /// </summary>
+    Task<UsedTicketPurchaseTx?> FindSuccessfulPurchaseWithTx(
+        TxId txId,
+        TicketPurchaseType exceptType,
+        int exceptPurchaseLogId
+    );
+
     Task<BattleTicketPurchaseLog> AddBattleTicketPurchaseLog(
         int seasonId,
         int roundId,
@@ -338,6 +349,52 @@ public class TicketRepository : ITicketRepository
                ON CONFLICT (tx_id) DO NOTHING"
         );
         return rows == 1;
+    }
+
+    public async Task<UsedTicketPurchaseTx?> FindSuccessfulPurchaseWithTx(
+        TxId txId,
+        TicketPurchaseType exceptType,
+        int exceptPurchaseLogId
+    )
+    {
+        var battle = await _context
+            .BattleTicketPurchaseLogs.AsNoTracking()
+            .Where(l =>
+                l.TxId == txId
+                && l.PurchaseStatus == PurchaseStatus.SUCCESS
+                && !(exceptType == TicketPurchaseType.BATTLE && l.Id == exceptPurchaseLogId)
+            )
+            .OrderBy(l => l.Id)
+            .FirstOrDefaultAsync();
+        if (battle is not null)
+        {
+            return AsUsedTx(battle, TicketPurchaseType.BATTLE);
+        }
+
+        var refresh = await _context
+            .RefreshTicketPurchaseLogs.AsNoTracking()
+            .Where(l =>
+                l.TxId == txId
+                && l.PurchaseStatus == PurchaseStatus.SUCCESS
+                && !(exceptType == TicketPurchaseType.REFRESH && l.Id == exceptPurchaseLogId)
+            )
+            .OrderBy(l => l.Id)
+            .FirstOrDefaultAsync();
+        return refresh is null ? null : AsUsedTx(refresh, TicketPurchaseType.REFRESH);
+
+        static UsedTicketPurchaseTx AsUsedTx(
+            Models.Ticket.TicketPurchaseLog log,
+            TicketPurchaseType type
+        ) =>
+            new()
+            {
+                TxId = log.TxId,
+                TicketType = type,
+                PurchaseLogId = log.Id,
+                AvatarAddress = log.AvatarAddress,
+                Outcome = PurchaseStatus.SUCCESS,
+                CreatedAt = log.UpdatedAt,
+            };
     }
 
     public async Task SetUsedTicketPurchaseTxOutcome(TxId txId, PurchaseStatus outcome)
