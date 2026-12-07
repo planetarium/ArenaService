@@ -97,7 +97,11 @@ public class Startup
 
         services
             .AddAuthentication("ES256K")
-            .AddScheme<AuthenticationSchemeOptions, ES256KAuthenticationHandler>("ES256K", null);
+            .AddScheme<ES256KAuthenticationOptions, ES256KAuthenticationHandler>(
+                "ES256K",
+                options =>
+                    Configuration.GetSection(ES256KAuthenticationOptions.SectionName).Bind(options)
+            );
 
         SetupSshTunneling(services);
 

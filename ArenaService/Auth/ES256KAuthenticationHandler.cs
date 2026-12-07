@@ -1,5 +1,6 @@
 namespace ArenaService.Auth;
 
+using System.Globalization;
 using System.Security.Claims;
 using System.Text;
 using System.Text.Encodings.Web;
@@ -9,15 +10,14 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.Extensions.Options;
 using Newtonsoft.Json;
 
-public class ES256KAuthenticationHandler : AuthenticationHandler<AuthenticationSchemeOptions>
+public class ES256KAuthenticationHandler : AuthenticationHandler<ES256KAuthenticationOptions>
 {
     public ES256KAuthenticationHandler(
-        IOptionsMonitor<AuthenticationSchemeOptions> options,
+        IOptionsMonitor<ES256KAuthenticationOptions> options,
         ILoggerFactory logger,
-        UrlEncoder encoder,
-        ISystemClock clock
+        UrlEncoder encoder
     )
-        : base(options, logger, encoder, clock) { }
+        : base(options, logger, encoder) { }
 
     protected override Task<AuthenticateResult> HandleAuthenticateAsync()
     {
@@ -38,7 +38,9 @@ public class ES256KAuthenticationHandler : AuthenticationHandler<AuthenticationS
                 out var publicKey,
                 out var address,
                 out var avtAdr,
-                out var role
+                out var role,
+                out var issuedAt,
+                out var expiresAt
             )
         )
         {
@@ -48,6 +50,11 @@ public class ES256KAuthenticationHandler : AuthenticationHandler<AuthenticationS
         if (!ValidateSignature(payloadBytes, signature, publicKey))
         {
             return Task.FromResult(AuthenticateResult.Fail("Invalid signature."));
+        }
+
+        if (ValidateLifetime(issuedAt, expiresAt) is { } lifetimeFailure)
+        {
+            return Task.FromResult(AuthenticateResult.Fail(lifetimeFailure));
         }
 
         if (role == "Admin" && !ValidateAdminKey(publicKey))
@@ -79,7 +86,9 @@ public class ES256KAuthenticationHandler : AuthenticationHandler<AuthenticationS
         out string publicKey,
         out string address,
         out string avtAdr,
-        out string role
+        out string role,
+        out long? issuedAt,
+        out long? expiresAt
     )
     {
         payloadBytes = null;
@@ -88,6 +97,8 @@ public class ES256KAuthenticationHandler : AuthenticationHandler<AuthenticationS
         address = null;
         avtAdr = null;
         role = null;
+        issuedAt = null;
+        expiresAt = null;
 
         var parts = jwt.Split('.');
         if (parts.Length != 3)
@@ -112,6 +123,9 @@ public class ES256KAuthenticationHandler : AuthenticationHandler<AuthenticationS
             {
                 return false;
             }
+
+            issuedAt = ReadUnixSeconds(payloadJson, "iat");
+            expiresAt = ReadUnixSeconds(payloadJson, "exp");
 
             var pubKey = PublicKey.FromHex(publicKey);
             address = pubKey.Address.ToString();
@@ -140,6 +154,49 @@ public class ES256KAuthenticationHandler : AuthenticationHandler<AuthenticationS
             Logger.LogWarning(ex, "Failed to parse token parts.");
             return false;
         }
+    }
+
+    private static long? ReadUnixSeconds(Dictionary<string, string> payload, string key) =>
+        payload.TryGetValue(key, out var value)
+        && long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var seconds)
+            ? seconds
+            : null;
+
+    /// <summary>
+    /// Checks <c>iat</c> and <c>exp</c> when <see cref="ES256KAuthenticationOptions.RequireLifetime"/>
+    /// is on. Returns the failure message, or null if the token may be used now.
+    /// </summary>
+    private string? ValidateLifetime(long? issuedAt, long? expiresAt)
+    {
+        if (!Options.RequireLifetime)
+        {
+            return null;
+        }
+
+        if (issuedAt is not { } iat || expiresAt is not { } exp)
+        {
+            return "Token lifetime is missing.";
+        }
+
+        var now = TimeProvider.GetUtcNow().ToUnixTimeSeconds();
+        var skew = (long)Options.ClockSkew.TotalSeconds;
+
+        if (now > exp + skew)
+        {
+            return "Token expired.";
+        }
+
+        if (iat > now + skew)
+        {
+            return "Token issued in the future.";
+        }
+
+        if (exp < iat || exp - iat > (long)Options.MaxLifetime.TotalSeconds)
+        {
+            return "Token lifetime too long.";
+        }
+
+        return null;
     }
 
     private bool ValidateSignature(byte[] payloadBytes, byte[] signature, string publicKey)
