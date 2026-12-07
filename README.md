@@ -27,6 +27,7 @@ https://{network}-arena.9c.gg/swagger/index.html
 (e.g., https://odin-arena.9c.gg/swagger/index.html)
 
 While it is recommended to interact with the service via a client, Swagger UI is available for convenience.
+Outside the Development environment Swagger is off unless `Swagger__Enabled=true` is set.
 
 # Contribution
 
