@@ -170,7 +170,9 @@ public class BattleProcessor
             },
             async successResponse =>
             {
-                var battleActionValue = await FetchAndSearchBattleAction(battle.TxId.Value);
+                var (battleActionValue, txSigner) = await FetchAndSearchBattleAction(
+                    battle.TxId.Value
+                );
 
                 if (battleActionValue is null)
                 {
@@ -185,7 +187,7 @@ public class BattleProcessor
                 }
                 else
                 {
-                    if (!ValidateToken(battle, battleActionValue))
+                    if (!ValidateBattleAction(battle, battleActionValue, txSigner))
                     {
                         await _battleRepo.UpdateBattle(
                             battle,
@@ -262,7 +264,9 @@ public class BattleProcessor
         return battle is null;
     }
 
-    private async Task<BattleActionValue?> FetchAndSearchBattleAction(TxId txId)
+    private async Task<(BattleActionValue? ActionValue, Address Signer)> FetchAndSearchBattleAction(
+        TxId txId
+    )
     {
         var txResponse = await RetryUtility.RetryAsync(
             async () =>
@@ -286,13 +290,16 @@ public class BattleProcessor
             }
         );
 
-        foreach (var actionResponse in txResponse!.Data!.Transaction.GetTx!.Actions)
+        var tx = txResponse!.Data!.Transaction.GetTx!;
+        var signer = new Address(tx.Signer);
+
+        foreach (var actionResponse in tx.Actions)
         {
             var action = Codec.Decode(Convert.FromHexString(actionResponse!.Raw));
 
             if (BattleActionParser.TryParseActionPayload(action, out var battleActionValue))
             {
-                return battleActionValue;
+                return (battleActionValue, signer);
             }
             else
             {
@@ -300,13 +307,47 @@ public class BattleProcessor
             }
         }
 
-        return null;
+        return (null, signer);
     }
 
-    private bool ValidateToken(Battle battle, BattleActionValue battleActionValue)
+    /// <summary>
+    /// Checks that the battle action is the battle the token was issued for: the token is for
+    /// this battle, and the action fights the issued opponent as the battle's avatar, in a tx
+    /// signed by that avatar's agent. The score is taken from the issued opponent's group, so
+    /// a battle against any other avatar must not count.
+    /// </summary>
+    private bool ValidateBattleAction(
+        Battle battle,
+        BattleActionValue battleActionValue,
+        Address txSigner
+    )
     {
-        return battleActionValue.ArenaProvider == _arenaProviderName
-            && _battleTokenValidator.ValidateBattleToken(battleActionValue.Memo, battle.Id);
+        var result = BattleActionValidator.Validate(
+            battleActionValue,
+            txSigner,
+            battle.AvatarAddress,
+            battle.AvailableOpponent.OpponentAvatarAddress,
+            _arenaProviderName
+        );
+        if (result != BattleActionValidationResult.Valid)
+        {
+            _logger.LogWarning(
+                "Battle {BattleId} tx {TxId} is not the issued battle: {Result} "
+                    + "(signer {Signer}, maa {MyAvatar}, eaa {EnemyAvatar}, "
+                    + "expected {ExpectedAvatar} vs {ExpectedOpponent})",
+                battle.Id,
+                battle.TxId,
+                result,
+                txSigner,
+                battleActionValue.MyAvatarAddress,
+                battleActionValue.EnemyAvatarAddress,
+                battle.AvatarAddress,
+                battle.AvailableOpponent.OpponentAvatarAddress
+            );
+            return false;
+        }
+
+        return _battleTokenValidator.ValidateBattleToken(battleActionValue.Memo, battle.Id);
     }
 
     private async Task<BattleResultState> GetBattleResultState(Battle battle, TxId txId)

@@ -10,6 +10,7 @@ query GetTxs($startingBlockIndex: Long!, $limit: Long!, $actionType: String!, $t
         raw
       }
       id
+      signer
     }
   }
 }
