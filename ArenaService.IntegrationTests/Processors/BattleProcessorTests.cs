@@ -8,6 +8,7 @@ using ArenaService.Shared.Jwt;
 using ArenaService.Shared.Models;
 using ArenaService.Shared.Models.Enums;
 using ArenaService.Shared.Repositories;
+using ArenaService.Shared.Services;
 using ArenaService.Worker;
 using Bencodex.Types;
 using Libplanet.Crypto;
@@ -116,6 +117,59 @@ public class BattleProcessorTests : TicketPurchaseTestBase
         await AssertNothingScoredAsync(battleId, me, opponent);
     }
 
+    [Fact]
+    public async Task BattleOfABannedAvatar_IsInvalidAndScoresNothing()
+    {
+        var (agent, me, opponent, battleId, token) = await IssueBattleAsync();
+        var txId = await SendBattleAsync(battleId, agent, me, opponent, token, victory: true);
+
+        var result = await RunAsync(battleId, new ArenaBanList([], [me]));
+
+        Assert.Equal("banned", result);
+        await AssertNothingScoredAsync(battleId, me, opponent);
+        Assert.Equal(txId, (await GetBattleAsync(battleId)).TxId);
+    }
+
+    [Fact]
+    public async Task BattleOfABannedAgent_IsInvalidAndScoresNothing()
+    {
+        var (agent, me, opponent, battleId, token) = await IssueBattleAsync();
+        await SendBattleAsync(battleId, agent, me, opponent, token, victory: true);
+
+        var result = await RunAsync(battleId, new ArenaBanList([agent], []));
+
+        Assert.Equal("banned", result);
+        await AssertNothingScoredAsync(battleId, me, opponent);
+    }
+
+    [Fact]
+    public async Task BattleAgainstABannedOpponent_IsInvalidAndScoresNothing()
+    {
+        var (agent, me, opponent, battleId, token) = await IssueBattleAsync();
+        await SendBattleAsync(battleId, agent, me, opponent, token, victory: true);
+
+        var result = await RunAsync(battleId, new ArenaBanList([], [opponent]));
+
+        Assert.Equal("banned", result);
+        await AssertNothingScoredAsync(battleId, me, opponent);
+    }
+
+    [Fact]
+    public async Task BattleWithAnUnrelatedBan_IsScored()
+    {
+        var (agent, me, opponent, battleId, token) = await IssueBattleAsync();
+        await SendBattleAsync(battleId, agent, me, opponent, token, victory: false);
+        var someoneElse = new PrivateKey().Address;
+
+        var result = await RunAsync(
+            battleId,
+            new ArenaBanList([someoneElse], [AvatarOf(new PrivateKey().Address)])
+        );
+
+        Assert.Equal("success", result);
+        Assert.Equal(BattleStatus.SUCCESS, (await GetBattleAsync(battleId)).BattleStatus);
+    }
+
     private async Task<(
         Address Agent,
         Address Me,
@@ -194,7 +248,7 @@ public class BattleProcessorTests : TicketPurchaseTestBase
                     .Add("es", List.Empty)
             );
 
-    private async Task<string> RunAsync(int battleId)
+    private async Task<string> RunAsync(int battleId, ArenaBanList? banList = null)
     {
         await using var context = CreateContext();
         var processor = new BattleProcessor(
@@ -219,7 +273,8 @@ public class BattleProcessorTests : TicketPurchaseTestBase
                     HangfirePassword = "",
                 }
             ),
-            context
+            context,
+            banList
         );
         return await processor.ProcessAsync(battleId);
     }

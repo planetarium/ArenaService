@@ -3,6 +3,7 @@ namespace ArenaService.Shared.Repositories;
 using ArenaService.Shared.Constants;
 using ArenaService.Shared.Data;
 using ArenaService.Shared.Models;
+using ArenaService.Shared.Services;
 using Libplanet.Crypto;
 using Libplanet.Types.Tx;
 using Microsoft.EntityFrameworkCore;
@@ -43,13 +44,33 @@ public interface IAvailableOpponentRepository
 public class AvailableOpponentRepository : IAvailableOpponentRepository
 {
     private readonly ArenaDbContext _context;
+    private readonly ArenaBanList _banList;
 
-    public AvailableOpponentRepository(ArenaDbContext context)
+    /// <summary>
+    /// Opponents that are banned (<paramref name="banList"/>) are left out of
+    /// <see cref="GetAvailableOpponents"/> and <see cref="GetAvailableOpponent"/>, so they are
+    /// neither shown nor fought, even if they were picked before the ban.
+    /// </summary>
+    public AvailableOpponentRepository(ArenaDbContext context, ArenaBanList? banList = null)
     {
         _context = context;
+        _banList = banList ?? ArenaBanList.Empty;
     }
 
     public async Task<List<AvailableOpponent>> GetAvailableOpponents(
+        Address avatarAddress,
+        int roundId,
+        Func<IQueryable<AvailableOpponent>, IQueryable<AvailableOpponent>>? includeQuery = null
+    )
+    {
+        var availableOpponents = await GetActiveOpponentsAsync(avatarAddress, roundId, includeQuery);
+        return availableOpponents
+            .Where(ao => !_banList.IsAvatarBanned(ao.OpponentAvatarAddress))
+            .ToList();
+    }
+
+    /// <summary>The avatar's current opponents in the round, banned ones included.</summary>
+    private async Task<List<AvailableOpponent>> GetActiveOpponentsAsync(
         Address avatarAddress,
         int roundId,
         Func<IQueryable<AvailableOpponent>, IQueryable<AvailableOpponent>>? includeQuery = null
@@ -83,6 +104,11 @@ public class AvailableOpponentRepository : IAvailableOpponentRepository
             query = includeQuery(query);
         }
 
+        if (_banList.IsAvatarBanned(opponentAvatarAddress))
+        {
+            return null;
+        }
+
         return await query.FirstOrDefaultAsync(ao =>
             ao.RoundId == roundId
             && ao.AvatarAddress == avatarAddress
@@ -100,7 +126,8 @@ public class AvailableOpponentRepository : IAvailableOpponentRepository
     )
     {
         // Runs in the caller's transaction so the refresh commits together with the ticket deduction.
-        var existOpponents = await GetAvailableOpponents(avatarAddress, roundId);
+        // Banned opponents are replaced too, so they do not come back if the ban is lifted.
+        var existOpponents = await GetActiveOpponentsAsync(avatarAddress, roundId);
 
         foreach (var existOpponent in existOpponents)
         {

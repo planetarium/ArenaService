@@ -1,6 +1,7 @@
 using ArenaService.Client;
 using ArenaService.Shared.Jwt;
 using ArenaService.Shared.Repositories;
+using ArenaService.Shared.Services;
 using ArenaService.Utils;
 using Bencodex;
 using Hangfire;
@@ -42,6 +43,7 @@ public class BattleTxTracker : BackgroundService
                     var battleRepo = scope.ServiceProvider.GetRequiredService<IBattleRepository>();
                     var battleTokenValidator =
                         scope.ServiceProvider.GetRequiredService<BattleTokenValidator>();
+                    var banList = scope.ServiceProvider.GetRequiredService<ArenaBanList>();
 
                     await ProcessTransactionsAsync(
                         client,
@@ -50,6 +52,7 @@ public class BattleTxTracker : BackgroundService
                         battleRepo,
                         jobClient,
                         battleTokenValidator,
+                        banList,
                         stoppingToken
                     );
                 }
@@ -86,6 +89,7 @@ public class BattleTxTracker : BackgroundService
         IBattleRepository battleRepo,
         IBackgroundJobClient jobClient,
         BattleTokenValidator battleTokenValidator,
+        ArenaBanList banList,
         CancellationToken stoppingToken
     )
     {
@@ -211,6 +215,37 @@ public class BattleTxTracker : BackgroundService
                                 tx.Signer,
                                 battleActionValue.MyAvatarAddress,
                                 battle.AvatarAddress
+                            );
+                            continue;
+                        }
+
+                        // A token issued before a ban can still be used: record the tx but do
+                        // not process (score) the battle of a banned agent or avatar.
+                        var banned = banList.FindBanned(
+                            [new Address(tx.Signer)],
+                            [battleActionValue.MyAvatarAddress, battleActionValue.EnemyAvatarAddress]
+                        );
+                        if (banned is not null)
+                        {
+                            _logger.LogWarning(
+                                "Not processing tx {TxId} for battle {BattleId}: {Banned} is on the arena ban list",
+                                tx.Id,
+                                battleId,
+                                banned
+                            );
+                            if (battle.BattleStatus == Shared.Models.Enums.BattleStatus.SUCCESS)
+                            {
+                                // Scored before the ban: leave the record as it is.
+                                continue;
+                            }
+
+                            await battleRepo.UpdateBattle(
+                                battleId,
+                                b =>
+                                {
+                                    b.TxId = TxId.FromHex(tx.Id);
+                                    b.BattleStatus = Shared.Models.Enums.BattleStatus.INVALID_BATTLE;
+                                }
                             );
                             continue;
                         }

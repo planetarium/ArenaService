@@ -41,6 +41,7 @@ public class BattleProcessor
     private readonly ITxTrackingService _txTrackingService;
     private readonly BattleTokenValidator _battleTokenValidator;
     private readonly ArenaDbContext _dbContext;
+    private readonly ArenaBanList _banList;
 
     public BattleProcessor(
         ILogger<BattleProcessor> logger,
@@ -54,7 +55,8 @@ public class BattleProcessor
         ITxTrackingService txTrackingService,
         IParticipantRepository participantRepo,
         IOptions<OpsConfigOptions> options,
-        ArenaDbContext dbContext
+        ArenaDbContext dbContext,
+        ArenaBanList? banList = null
     )
     {
         _logger = logger;
@@ -70,6 +72,7 @@ public class BattleProcessor
         _arenaProviderName = options.Value.ArenaProviderName;
         _battleTokenValidator = new BattleTokenValidator(options.Value.JwtPublicKey);
         _dbContext = dbContext;
+        _banList = banList ?? ArenaBanList.Empty;
     }
 
     public async Task<string> ProcessAsync(int battleId)
@@ -99,6 +102,30 @@ public class BattleProcessor
         if (battle.AvailableOpponent.SuccessBattleId is not null)
         {
             return $"Already have success battle id";
+        }
+
+        // A token issued before a ban can still be used on chain: do not score a battle of a
+        // banned agent or avatar, on either side.
+        var banned = _banList.FindBanned(
+            [battle.Participant?.User?.AgentAddress, battle.AvailableOpponent.Opponent?.User?.AgentAddress],
+            [battle.AvatarAddress, battle.AvailableOpponent.OpponentAvatarAddress]
+        );
+        if (banned is not null)
+        {
+            _logger.LogWarning(
+                "Battle {BattleId} tx {TxId} is not scored: {Banned} is on the arena ban list",
+                battle.Id,
+                battle.TxId,
+                banned
+            );
+            await _battleRepo.UpdateBattle(
+                battle,
+                b =>
+                {
+                    b.BattleStatus = BattleStatus.INVALID_BATTLE;
+                }
+            );
+            return "banned";
         }
 
         if (!await ValidateUsedTxId(battle.TxId.Value, battleId))

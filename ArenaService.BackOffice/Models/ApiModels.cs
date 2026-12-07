@@ -260,3 +260,9 @@ public class AddRefreshTicketPolicyRequest
     [Required]
     public List<decimal> PurchasePrices { get; set; } = new();
 }
+
+/// <summary>
+/// Banned agent and avatar addresses as configured, lowercase with 0x. All avatars of a banned
+/// agent are banned as well.
+/// </summary>
+public record BanListDto(List<string> AgentAddresses, List<string> AvatarAddresses);

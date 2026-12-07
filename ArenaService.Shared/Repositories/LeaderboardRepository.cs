@@ -2,6 +2,7 @@ using System.Text;
 using ArenaService.Shared.Data;
 using ArenaService.Shared.Extensions;
 using ArenaService.Shared.Models;
+using ArenaService.Shared.Services;
 using Libplanet.Crypto;
 using Microsoft.EntityFrameworkCore;
 
@@ -16,10 +17,16 @@ public interface ILeaderboardRepository
 public class LeaderboardRepository : ILeaderboardRepository
 {
     private readonly ArenaDbContext _context;
+    private readonly ArenaBanList _banList;
 
-    public LeaderboardRepository(ArenaDbContext context)
+    /// <summary>
+    /// Banned agents and avatars (<paramref name="banList"/>) are left out of the leaderboard,
+    /// and so out of the ranks and the settlement CSVs built from it.
+    /// </summary>
+    public LeaderboardRepository(ArenaDbContext context, ArenaBanList? banList = null)
     {
         _context = context;
+        _banList = banList ?? ArenaBanList.Empty;
     }
 
     public async Task<List<(Participant Participant, int Score, int Rank)>> GetLeaderboardAsync(
@@ -32,8 +39,29 @@ public class LeaderboardRepository : ILeaderboardRepository
             .Include(p => p.User)
             .OrderByDescending(p => p.Score)
             .ToListAsync();
+
+        return RankLeaderboard(orderedParticipants, _banList);
+    }
+
+    /// <summary>
+    /// Ranks the season's participants: banned agents and avatars are dropped, each agent keeps
+    /// only its best avatar, and tied scores share the lowest rank of the tie.
+    /// </summary>
+    public static List<(Participant Participant, int Score, int Rank)> RankLeaderboard(
+        IEnumerable<Participant> participants,
+        ArenaBanList banList
+    )
+    {
         var result = new List<(Participant Participant, int Score, int Rank)>();
-        
+
+        var orderedParticipants = participants
+            .Where(p =>
+                !banList.IsAvatarBanned(p.AvatarAddress)
+                && !banList.IsAgentBanned(p.User.AgentAddress)
+            )
+            .OrderByDescending(p => p.Score)
+            .ToList();
+
         // 같은 agent address를 가진 참가자 중 가장 높은 점수만 남김
         orderedParticipants = orderedParticipants
             .GroupBy(p => p.User.AgentAddress.ToHex().ToLower())

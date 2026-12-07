@@ -186,6 +186,7 @@ builder.Services.AddSingleton<IConnectionMultiplexer>(provider =>
     return ConnectionMultiplexer.Connect(config);
 });
 
+builder.Services.AddArenaBanList(configuration);
 builder.Services.AddScoped<ISeasonCacheRepository, SeasonCacheRepository>();
 builder.Services.AddScoped<IBlockTrackerRepository, BlockTrackerRepository>();
 builder.Services.AddScoped<IBattleTicketPolicyRepository, BattleTicketPolicyRepository>();
