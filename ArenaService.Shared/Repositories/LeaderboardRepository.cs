@@ -1,5 +1,6 @@
 using System.Text;
 using ArenaService.Shared.Data;
+using ArenaService.Shared.Extensions;
 using ArenaService.Shared.Models;
 using Libplanet.Crypto;
 using Microsoft.EntityFrameworkCore;
@@ -61,8 +62,17 @@ public class LeaderboardRepository : ILeaderboardRepository
     public async Task<byte[]> GenerateLeaderboardCsvAsync(int seasonId)
     {
         var leaderboardData = await GetLeaderboardAsync(seasonId);
-        var season = await _context.Seasons.FindAsync(seasonId);
+        return BuildLeaderboardCsv(leaderboardData);
+    }
 
+    /// <summary>
+    /// Builds the settlement CSV. The name is chosen by the player, so it is escaped
+    /// (<see cref="CsvExtensions.ToCsvField"/>) to keep it in its own cell and out of formulas.
+    /// </summary>
+    public static byte[] BuildLeaderboardCsv(
+        IEnumerable<(Participant Participant, int Score, int Rank)> leaderboardData
+    )
+    {
         StringBuilder csv = new StringBuilder();
 
         // CSV 헤더 추가
@@ -76,7 +86,7 @@ public class LeaderboardRepository : ILeaderboardRepository
             csv.AppendLine(
                 $"{item.Participant.User.AvatarAddress.ToString().ToLower()},"
                     + $"{item.Participant.User.AgentAddress.ToString().ToLower()},"
-                    + $"{item.Participant.User.NameWithHash},"
+                    + $"{item.Participant.User.NameWithHash.ToCsvField()},"
                     + $"{item.Rank},"
                     + $"{item.Score},"
                     + $"{item.Participant.TotalWin},"
