@@ -19,6 +19,7 @@ using ArenaService.Worker;
 using Hangfire;
 using Hangfire.Redis.StackExchange;
 using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
@@ -80,14 +81,10 @@ public class Startup
                 }
             );
 
+        services.AddArenaBanList(Configuration);
+
         services
-            .AddControllers(options =>
-            {
-                options.Filters.Add<CacheExceptionFilter>();
-                options.Filters.Add<NotRegisteredUserExceptionFilter>();
-                options.Filters.Add<NotEnoughMedalExceptionFilter>();
-                options.Filters.Add<CalcAOFailedExceptionFilter>();
-            })
+            .AddControllers(AddApiFilters)
             .AddNewtonsoftJson(options =>
             {
                 options.SerializerSettings.Converters.Add(new StringEnumConverter());
@@ -278,10 +275,23 @@ public class Startup
         services
             .AddSingleton<BattleTxTracker>()
             .AddHostedService(provider => provider.GetRequiredService<BattleTxTracker>());
+        services.AddHostedService<ArenaBanRankingPurgeWorker>();
 
         services.AddHangfireServer();
         services.AddHealthChecks();
        
+    }
+
+    /// <summary>
+    /// The filters every controller action goes through, including <see cref="ArenaBanFilter"/>.
+    /// </summary>
+    public static void AddApiFilters(MvcOptions options)
+    {
+        options.Filters.Add<ArenaBanFilter>();
+        options.Filters.Add<CacheExceptionFilter>();
+        options.Filters.Add<NotRegisteredUserExceptionFilter>();
+        options.Filters.Add<NotEnoughMedalExceptionFilter>();
+        options.Filters.Add<CalcAOFailedExceptionFilter>();
     }
 
     private void SetupSshTunneling(IServiceCollection services)
