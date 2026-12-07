@@ -408,7 +408,17 @@ public abstract class TicketPurchaseTestBase : IAsyncLifetime
             HangfirePassword = "",
         };
 
-    private IHeadlessClient CreateHeadlessClient()
+    /// <summary>
+    /// States on the fake chain, keyed by lower-case hex account and address, as
+    /// <c>GetState</c> is queried.
+    /// </summary>
+    protected Dictionary<(string Account, string Address), IValue> ChainStates { get; } = new();
+
+    /// <summary>
+    /// A headless client that answers <c>GetTx</c> from the txs added with
+    /// <see cref="AddTx"/> and <c>GetState</c> from <see cref="ChainStates"/>.
+    /// </summary>
+    protected IHeadlessClient CreateHeadlessClient()
     {
         var getTx = new Mock<IGetTxQuery>();
         getTx
@@ -439,8 +449,26 @@ public abstract class TicketPurchaseTestBase : IAsyncLifetime
                 }
             );
 
+        var getState = new Mock<IGetStateQuery>();
+        getState
+            .Setup(q =>
+                q.ExecuteAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>())
+            )
+            .ReturnsAsync(
+                (string account, string address, CancellationToken _) =>
+                {
+                    var state = ChainStates.TryGetValue((account, address), out var value)
+                        ? Convert.ToHexString(Codec.Encode(value))
+                        : null;
+                    var result = new Mock<IOperationResult<IGetStateResult>>();
+                    result.SetupGet(r => r.Data).Returns(new GetStateResult(state));
+                    return result.Object;
+                }
+            );
+
         var client = new Mock<IHeadlessClient>();
         client.SetupGet(c => c.GetTx).Returns(getTx.Object);
+        client.SetupGet(c => c.GetState).Returns(getState.Object);
         return client.Object;
     }
 }

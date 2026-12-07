@@ -4,6 +4,7 @@ using ArenaService.Shared.Repositories;
 using ArenaService.Utils;
 using Bencodex;
 using Hangfire;
+using Libplanet.Crypto;
 using Libplanet.Types.Tx;
 using StackExchange.Redis;
 
@@ -184,17 +185,45 @@ public class BattleTxTracker : BackgroundService
                             continue;
                         }
 
-                        var battle = await battleRepo.UpdateBattle(
-                            Convert.ToInt32(payload["bid"]),
+                        var battleId = Convert.ToInt32(payload["bid"]);
+                        var battle = await battleRepo.GetBattleAsync(battleId);
+                        if (battle is null)
+                        {
+                            continue;
+                        }
+
+                        // The token only names the battle, and anyone can copy it from a staged
+                        // tx. Link only a tx sent by the battle's own avatar, so a copied token
+                        // cannot replace the tx of someone else's battle.
+                        var owner = BattleActionValidator.ValidateOwner(
+                            battleActionValue,
+                            new Address(tx.Signer),
+                            battle.AvatarAddress
+                        );
+                        if (owner != BattleActionValidationResult.Valid)
+                        {
+                            _logger.LogWarning(
+                                "Ignoring tx {TxId} for battle {BattleId}: {Result} "
+                                    + "(signer {Signer}, maa {MyAvatar}, battle avatar {BattleAvatar})",
+                                tx.Id,
+                                battleId,
+                                owner,
+                                tx.Signer,
+                                battleActionValue.MyAvatarAddress,
+                                battle.AvatarAddress
+                            );
+                            continue;
+                        }
+
+                        await battleRepo.UpdateBattle(
+                            battleId,
                             b =>
                             {
                                 b.TxId = TxId.FromHex(tx.Id);
                             }
                         );
 
-                        jobClient.Enqueue<BattleProcessor>(x =>
-                            x.ProcessAsync(Convert.ToInt32(payload["bid"]))
-                        );
+                        jobClient.Enqueue<BattleProcessor>(x => x.ProcessAsync(battleId));
                     }
                 }
             }

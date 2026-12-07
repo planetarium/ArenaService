@@ -1,4 +1,6 @@
 using System.Security.Claims;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Encodings.Web;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.Extensions.Options;
@@ -55,7 +57,7 @@ public class ApiKeyAuthenticationHandler : AuthenticationHandler<AuthenticationS
             return Task.FromResult(AuthenticateResult.Fail("API Key authentication is not configured."));
         }
 
-        if (!string.Equals(providedApiKey, configuredApiKey, StringComparison.Ordinal))
+        if (!KeysMatch(providedApiKey, configuredApiKey))
         {
             return Task.FromResult(AuthenticateResult.Fail("Invalid API Key."));
         }
@@ -76,4 +78,11 @@ public class ApiKeyAuthenticationHandler : AuthenticationHandler<AuthenticationS
 
         return Task.FromResult(AuthenticateResult.Success(ticket));
     }
+
+    /// <summary>Compares the keys in constant time, whatever their lengths.</summary>
+    private static bool KeysMatch(string provided, string configured) =>
+        CryptographicOperations.FixedTimeEquals(
+            SHA256.HashData(Encoding.UTF8.GetBytes(provided)),
+            SHA256.HashData(Encoding.UTF8.GetBytes(configured))
+        );
 }

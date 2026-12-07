@@ -2,6 +2,7 @@ using System.IdentityModel.Tokens.Jwt;
 using System.Net.Http.Headers;
 using System.Reflection;
 using System.Text;
+using ArenaService.BackOffice;
 using ArenaService.BackOffice.Authentication;
 using ArenaService.BackOffice.Components;
 using ArenaService.BackOffice.Options;
@@ -106,11 +107,25 @@ builder
 
         googleOptions.CorrelationCookie.SecurePolicy = CookieSecurePolicy.Always;
         googleOptions.CorrelationCookie.SameSite = SameSiteMode.Lax;
+
+        // Only accounts of the allowed Workspace domains (planetariumhq.com by default) or
+        // listed emails get a back office cookie.
+        googleOptions.ClaimActions.MapJsonKey(BackOfficeAccess.HostedDomainClaim, "hd");
+        googleOptions.ClaimActions.MapJsonKey(
+            BackOfficeAccess.EmailVerifiedClaim,
+            "email_verified"
+        );
+        googleOptions.Events.OnTicketReceived = context =>
+            BackOfficeAccess.OnTicketReceived(context, googleAuthOptions);
     })
     .AddScheme<AuthenticationSchemeOptions, ApiKeyAuthenticationHandler>(
         ApiKeyAuthenticationDefaults.AuthenticationScheme,
         null
     );
+
+// The default rule for every [Authorize] page and endpoint: an API key caller or an allowed
+// Google account (BackOfficeAccess.IsAllowedUser), not just any signed-in user.
+builder.Services.AddBackOfficeAuthorization();
 
 builder.Services.AddDbContext<ArenaDbContext>(options =>
     options
@@ -246,8 +261,12 @@ app.UseRouting();
 app.UseAuthentication();
 app.UseAuthorization();
 
-app.UseSwagger();
-app.UseSwaggerUI();
+// Swagger lists every API; serve it only in Development or with Swagger__Enabled=true.
+if (ApiExposure.IsSwaggerEnabled(app.Environment, configuration))
+{
+    app.UseSwagger();
+    app.UseSwaggerUI();
+}
 
 app.UseAntiforgery();
 

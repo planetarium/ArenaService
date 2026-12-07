@@ -59,6 +59,11 @@ public class UserController : ControllerBase
             return BadRequest("INVALID_ADDRESS");
         }
 
+        if (UserRegisterRequestValidator.Validate(userRegisterRequest, avatarAddress) is { } error)
+        {
+            return BadRequest(error);
+        }
+
         var user = await _userRepo.GetUserAsync(avatarAddress);
         if (user == null)
         {
