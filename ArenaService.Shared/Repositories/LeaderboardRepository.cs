@@ -17,13 +17,13 @@ public interface ILeaderboardRepository
 public class LeaderboardRepository : ILeaderboardRepository
 {
     private readonly ArenaDbContext _context;
-    private readonly ArenaBanList _banList;
+    private readonly IArenaBanListSource _banList;
 
     /// <summary>
     /// Banned agents and avatars (<paramref name="banList"/>) are left out of the leaderboard,
     /// and so out of the ranks and the settlement CSVs built from it.
     /// </summary>
-    public LeaderboardRepository(ArenaDbContext context, ArenaBanList? banList = null)
+    public LeaderboardRepository(ArenaDbContext context, IArenaBanListSource? banList = null)
     {
         _context = context;
         _banList = banList ?? ArenaBanList.Empty;
@@ -40,7 +40,7 @@ public class LeaderboardRepository : ILeaderboardRepository
             .OrderByDescending(p => p.Score)
             .ToListAsync();
 
-        return RankLeaderboard(orderedParticipants, _banList);
+        return RankLeaderboard(orderedParticipants, _banList.Current);
     }
 
     /// <summary>

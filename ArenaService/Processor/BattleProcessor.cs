@@ -41,7 +41,7 @@ public class BattleProcessor
     private readonly ITxTrackingService _txTrackingService;
     private readonly BattleTokenValidator _battleTokenValidator;
     private readonly ArenaDbContext _dbContext;
-    private readonly ArenaBanList _banList;
+    private readonly IArenaBanListSource _banList;
 
     public BattleProcessor(
         ILogger<BattleProcessor> logger,
@@ -56,7 +56,7 @@ public class BattleProcessor
         IParticipantRepository participantRepo,
         IOptions<OpsConfigOptions> options,
         ArenaDbContext dbContext,
-        ArenaBanList? banList = null
+        IArenaBanListSource? banList = null
     )
     {
         _logger = logger;
@@ -106,7 +106,7 @@ public class BattleProcessor
 
         // A token issued before a ban can still be used on chain: do not score a battle of a
         // banned agent or avatar, on either side.
-        var banned = _banList.FindBanned(
+        var banned = _banList.Current.FindBanned(
             [battle.Participant?.User?.AgentAddress, battle.AvailableOpponent.Opponent?.User?.AgentAddress],
             [battle.AvatarAddress, battle.AvailableOpponent.OpponentAvatarAddress]
         );

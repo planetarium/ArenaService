@@ -65,7 +65,7 @@ public class RankingRepository : IRankingRepository
     );
 
     private readonly IDatabase _redis;
-    private readonly ArenaBanList _banList;
+    private readonly IArenaBanListSource _banList;
 
     /// <summary>
     /// Banned avatars (<paramref name="banList"/>) are kept out of the rankings: their scores
@@ -75,7 +75,7 @@ public class RankingRepository : IRankingRepository
     public RankingRepository(
         IConnectionMultiplexer redis,
         int? databaseNumber = null,
-        ArenaBanList? banList = null
+        IArenaBanListSource? banList = null
     )
     {
         _banList = banList ?? ArenaBanList.Empty;
@@ -105,7 +105,7 @@ public class RankingRepository : IRankingRepository
     {
         await InsureRankingStatus(seasonId, roundIndex);
 
-        if (_banList.IsAvatarBanned(avatarAddress))
+        if (_banList.Current.IsAvatarBanned(avatarAddress))
         {
             return;
         }
@@ -157,6 +157,7 @@ public class RankingRepository : IRankingRepository
         string rankingKey = string.Format(RankingKeyFormat, seasonId, roundIndex);
 
         var scores = await _redis.SortedSetRangeByRankWithScoresAsync(rankingKey);
+        var banList = _banList.Current;
 
         return scores
             .Select(
@@ -168,7 +169,7 @@ public class RankingRepository : IRankingRepository
                     return (AvatarAddress: avatarAddress, Score: (int)entry.Score);
                 }
             )
-            .Where(entry => !_banList.IsAvatarBanned(entry.AvatarAddress))
+            .Where(entry => !banList.IsAvatarBanned(entry.AvatarAddress))
             .ToList();
     }
 
@@ -306,10 +307,11 @@ public class RankingRepository : IRankingRepository
         string statusKey = string.Format(StatusKeyFormat, seasonId, roundIndex);
         await _redis.StringSetAsync(statusKey, RankingStatus.INITIALIZING.ToString());
         string rankingKey = string.Format(RankingKeyFormat, seasonId, roundIndex);
+        var banList = _banList.Current;
 
         foreach (var rankingEntry in rankingData)
         {
-            if (_banList.IsAvatarBanned(rankingEntry.AvatarAddress))
+            if (banList.IsAvatarBanned(rankingEntry.AvatarAddress))
             {
                 continue;
             }
@@ -397,7 +399,8 @@ public class RankingRepository : IRankingRepository
 
     public async Task<long> RemoveBannedAvatarsAsync()
     {
-        if (_banList.IsEmpty)
+        var banList = _banList.Current;
+        if (banList.IsEmpty)
         {
             return 0;
         }
@@ -412,20 +415,23 @@ public class RankingRepository : IRankingRepository
                 continue;
             }
 
-            removed += await RemoveBannedAvatarsAsync(key);
+            removed += await RemoveBannedAvatarsAsync(key, banList);
         }
 
         return removed;
     }
 
-    private async Task<long> RemoveBannedAvatarsAsync(RedisKey rankingKey)
+    private Task<long> RemoveBannedAvatarsAsync(RedisKey rankingKey) =>
+        RemoveBannedAvatarsAsync(rankingKey, _banList.Current);
+
+    private async Task<long> RemoveBannedAvatarsAsync(RedisKey rankingKey, ArenaBanList banList)
     {
-        if (_banList.BannedAvatarAddresses.Count == 0)
+        if (banList.BannedAvatarAddresses.Count == 0)
         {
             return 0;
         }
 
-        var members = _banList
+        var members = banList
             .BannedAvatarAddresses.Select(address =>
                 (RedisValue)string.Format(ParticipantKeyFormat, address.ToHex().ToLower())
             )

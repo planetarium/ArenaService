@@ -67,7 +67,7 @@ public class ArenaBanFilterTests : IAsyncLifetime
             }
         );
         builder.WebHost.UseTestServer();
-        builder.Services.AddSingleton(
+        builder.Services.AddSingleton<IArenaBanListSource>(
             new ArenaBanList([BannedAgentKey.Address], [BannedAvatar])
         );
         builder
@@ -190,11 +190,11 @@ public class ArenaBanFilterTests : IAsyncLifetime
         );
     }
 
-    private static Address AvatarOf(Address agent, int slot) =>
+    internal static Address AvatarOf(Address agent, int slot) =>
         agent.Derive($"avatar-state-{slot}");
 
     /// <summary>A token as the clients make it (see ES256KAuthenticationHandlerTests).</summary>
-    private static string CreateToken(PrivateKey key, Address avatar)
+    internal static string CreateToken(PrivateKey key, Address avatar)
     {
         var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         var payload = new
