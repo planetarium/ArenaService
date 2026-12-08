@@ -48,6 +48,10 @@ Back office API (API key in the `X-API-Key` header):
 
 Up to 10,000 addresses can be sent at once. If any entry is not an address, nothing is changed and the response lists the invalid entries. Lifting a ban keeps its row (`removed_at`, `removed_by`); banning the address again reactivates it with the new reason and author.
 
+- `createdBy` / `removedBy` are free text supplied by the caller (all callers share the API key), kept as a note of who asked.
+- Lifting a ban does not put the avatar back into the rankings it was removed from: it ranks again from its next battle, or when the ranking cache is rebuilt from the back office.
+- The `arena_bans` table comes with a migration, which has to be applied before deploying a version that reads it. Migrations are not applied automatically (see `CONTRIBUTING.md`, *Database Migration*). Without the table both services still start with the configured bans and log failed reads.
+
 # Contribution
 
 We welcome contributions to **Arena Service**! 🎉  

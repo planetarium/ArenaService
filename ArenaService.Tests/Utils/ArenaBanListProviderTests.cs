@@ -143,6 +143,23 @@ public class ArenaBanListProviderTests
     }
 
     [Fact]
+    public async Task ListingAnAvatarOfABannedAgent_ChangesTheList()
+    {
+        var agent = new PrivateKey().Address;
+        var slot = AvatarOf(agent, 0);
+        var provider = CreateProvider(ArenaBanList.Empty);
+        _repository.Set([agent], []);
+        await provider.RefreshAsync();
+
+        // The avatar is banned either way, but it is now listed by itself.
+        _repository.Set([agent], [slot]);
+        await provider.RefreshAsync();
+
+        Assert.Equal([slot], provider.Current.AvatarAddresses);
+        Assert.True(provider.Current.IsAvatarListed(slot));
+    }
+
+    [Fact]
     public async Task AnUnchangedRefresh_KeepsTheSameBanList()
     {
         _repository.Set([new PrivateKey().Address], []);
@@ -266,6 +283,67 @@ public class ArenaBanListProviderTests
 
         // The first observer throws every time; the next one is still told.
         Assert.True(observer.Seen.First().IsAgentBanned(first));
+    }
+
+    [Fact]
+    public async Task Refresher_StartsWithTheConfiguredBans_WhenTheDatabaseDoesNotAnswer()
+    {
+        var services = new ServiceCollection();
+        services.AddSingleton<IArenaBanRepository>(new HangingArenaBanRepository());
+        var provider = new ArenaBanListProvider(
+            new ArenaBanList([ConfigAgent], []),
+            services.BuildServiceProvider().GetRequiredService<IServiceScopeFactory>(),
+            NullLogger<ArenaBanListProvider>.Instance
+        );
+        var refresher = new ArenaBanListRefresher(
+            provider,
+            [],
+            NullLogger<ArenaBanListRefresher>.Instance,
+            TimeSpan.FromHours(1),
+            startupTimeout: TimeSpan.FromMilliseconds(100)
+        );
+
+        // The repository fails with something other than a cancellation once the startup
+        // timeout has passed; the host must start all the same.
+        await refresher.StartAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+        await refresher.StopAsync(CancellationToken.None);
+
+        Assert.True(provider.Current.IsAgentBanned(ConfigAgent));
+        Assert.Null(provider.Snapshot.RefreshedAt);
+    }
+
+    private sealed class HangingArenaBanRepository : IArenaBanRepository
+    {
+        public async Task<List<ArenaService.Shared.Models.ArenaBan>> GetActiveBansAsync(
+            CancellationToken cancellationToken = default
+        )
+        {
+            try
+            {
+                await Task.Delay(Timeout.Infinite, cancellationToken);
+            }
+            catch (OperationCanceledException)
+            {
+                throw new InvalidOperationException("connection timed out");
+            }
+
+            return [];
+        }
+
+        public Task<ArenaBanChange> AddBansAsync(
+            IReadOnlyCollection<Address> agentAddresses,
+            IReadOnlyCollection<Address> avatarAddresses,
+            string? reason,
+            string? createdBy,
+            CancellationToken cancellationToken = default
+        ) => throw new NotSupportedException();
+
+        public Task<ArenaBanChange> RemoveBansAsync(
+            IReadOnlyCollection<Address> agentAddresses,
+            IReadOnlyCollection<Address> avatarAddresses,
+            string? removedBy,
+            CancellationToken cancellationToken = default
+        ) => throw new NotSupportedException();
     }
 
     private static async Task WaitUntilAsync(Func<bool> condition)

@@ -114,6 +114,29 @@ public class RankingBanTests : IClassFixture<RedisTestFixture>
     }
 
     [Fact]
+    public async Task SelectBattleOpponents_PurgesAgainWithANewBanList()
+    {
+        const int seasonId = 9105;
+        var avatars = NewAvatars(60);
+        await SeedAsync(seasonId, 1, avatars.Select((a, i) => (a, 1000 + i * 10)));
+        var me = avatars[30];
+        var first = avatars[0];
+        var second = avatars[59];
+
+        await Repo(new ArenaBanList([], [first])).SelectBattleOpponentsAsync(me, seasonId, 1, true);
+        Assert.Equal(59, await Repo(null).GetRankingCountAsync(seasonId, 1));
+
+        // A refreshed ban list is a new snapshot, which purges the ranking again at once.
+        await Repo(new ArenaBanList([], [first, second])).SelectBattleOpponentsAsync(
+            me,
+            seasonId,
+            1,
+            true
+        );
+        Assert.Equal(58, await Repo(null).GetRankingCountAsync(seasonId, 1));
+    }
+
+    [Fact]
     public async Task RemoveBannedAvatars_PurgesEveryRankingButNotClanRankings()
     {
         const int seasonId = 9104;

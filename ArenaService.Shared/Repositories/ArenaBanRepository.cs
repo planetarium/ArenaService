@@ -162,7 +162,12 @@ public class ArenaBanRepository : IArenaBanRepository
     {
         // Stored as by AddressConverter: lowercase hex without 0x. Duplicates would make the
         // upsert touch a row twice, which PostgreSQL rejects.
-        var hexes = addresses.Select(a => a.ToHex().ToLower()).Distinct().ToArray();
+        // Sorted, so that concurrent requests lock the rows they share in the same order.
+        var hexes = addresses
+            .Select(a => a.ToHex().ToLower())
+            .Distinct()
+            .Order(StringComparer.Ordinal)
+            .ToArray();
         if (hexes.Length == 0)
         {
             return [];

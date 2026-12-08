@@ -67,17 +67,17 @@ public class BanListController : ControllerBase
         CancellationToken cancellationToken
     )
     {
+        if (CheckCount(request.AgentAddresses, request.AvatarAddresses) is { } error)
+        {
+            return BadRequest(ApiResponse<AddBansResultDto>.Error(error));
+        }
+
         if (Parse(request.AgentAddresses, request.AvatarAddresses) is not { } parsed)
         {
             return InvalidAddresses(request.AgentAddresses, request.AvatarAddresses);
         }
 
-        var (agents, avatars, total) = parsed;
-
-        if (CheckCount(total) is { } error)
-        {
-            return BadRequest(ApiResponse<AddBansResultDto>.Error(error));
-        }
+        var (agents, avatars) = parsed;
 
         var added = await _repository.AddBansAsync(
             agents,
@@ -122,17 +122,17 @@ public class BanListController : ControllerBase
         CancellationToken cancellationToken
     )
     {
+        if (CheckCount(request.AgentAddresses, request.AvatarAddresses) is { } error)
+        {
+            return BadRequest(ApiResponse<RemoveBansResultDto>.Error(error));
+        }
+
         if (Parse(request.AgentAddresses, request.AvatarAddresses) is not { } parsed)
         {
             return InvalidAddresses(request.AgentAddresses, request.AvatarAddresses);
         }
 
-        var (agents, avatars, total) = parsed;
-
-        if (CheckCount(total) is { } error)
-        {
-            return BadRequest(ApiResponse<RemoveBansResultDto>.Error(error));
-        }
+        var (agents, avatars) = parsed;
 
         var removed = await _repository.RemoveBansAsync(
             agents,
@@ -157,6 +157,8 @@ public class BanListController : ControllerBase
             agents.Count(a => !removedAgents.Contains(a) && !configured.IsAgentBanned(a))
             + avatars.Count(a => !removedAvatars.Contains(a) && !configured.IsAvatarListed(a));
 
+        // Avatars purged from the current rankings while banned are not put back; they rank
+        // again from their next battle, or when the ranking cache is rebuilt.
         var message = $"Lifted {removed.Count} bans.";
         if (configAgents.Count + configAvatars.Count > 0)
         {
@@ -237,9 +239,9 @@ public class BanListController : ControllerBase
 
     /// <summary>
     /// Parses both lists, or returns null if any entry is not an address. The addresses come
-    /// back without duplicates; <c>total</c> counts the entries as sent.
+    /// back without duplicates.
     /// </summary>
-    private static (List<Address> Agents, List<Address> Avatars, int Total)? Parse(
+    private static (List<Address> Agents, List<Address> Avatars)? Parse(
         List<string>? agentAddresses,
         List<string>? avatarAddresses
     )
@@ -266,18 +268,14 @@ public class BanListController : ControllerBase
             avatars.Add(address);
         }
 
-        return (
-            agents.Distinct().ToList(),
-            avatars.Distinct().ToList(),
-            (agentAddresses?.Count ?? 0) + (avatarAddresses?.Count ?? 0)
-        );
+        return (agents.Distinct().ToList(), avatars.Distinct().ToList());
     }
 
-    private static string? CheckCount(int total) =>
-        total switch
+    private static string? CheckCount(List<string>? agentAddresses, List<string>? avatarAddresses) =>
+        ((agentAddresses?.Count ?? 0) + (avatarAddresses?.Count ?? 0)) switch
         {
             0 => "Give at least one address in agentAddresses or avatarAddresses.",
-            > MaxAddressesPerRequest =>
+            > MaxAddressesPerRequest and var total =>
                 $"At most {MaxAddressesPerRequest} addresses can be sent at once, not {total}.",
             _ => null,
         };

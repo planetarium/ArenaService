@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using ArenaService.Shared.Constants;
 using ArenaService.Shared.Exceptions;
@@ -213,7 +215,10 @@ public class RankingRepository : IRankingRepository
             avatarAddress.ToHex().ToLower()
         );
 
-        await RemoveBannedAvatarsAsync(rankingKey);
+        // Rankings are kept clean by the writes, the init and copy paths and the purge after
+        // each ban list refresh, so this guard only needs to run now and then rather than on
+        // every request, which matters once thousands of avatars are banned.
+        await RemoveBannedAvatarsOccasionallyAsync(rankingKey, _banList.Current);
 
         int totalRankingCount = (int)await _redis.SortedSetLengthAsync(rankingKey);
 
@@ -431,11 +436,54 @@ public class RankingRepository : IRankingRepository
             return 0;
         }
 
-        var members = banList
-            .BannedAvatarAddresses.Select(address =>
-                (RedisValue)string.Format(ParticipantKeyFormat, address.ToHex().ToLower())
-            )
-            .ToArray();
-        return await _redis.SortedSetRemoveAsync(rankingKey, members);
+        var state = PurgeStates.GetValue(banList, list => new BanListPurgeState(list));
+        var removed = await _redis.SortedSetRemoveAsync(rankingKey, state.Members);
+        state.PurgedAt[rankingKey.ToString()] = DateTime.UtcNow;
+        return removed;
+    }
+
+    /// <summary>
+    /// Removes the banned avatars from <paramref name="rankingKey"/> unless that was done with
+    /// the same ban list in this process less than <see cref="GuardPurgeInterval"/> ago.
+    /// </summary>
+    private async Task RemoveBannedAvatarsOccasionallyAsync(
+        RedisKey rankingKey,
+        ArenaBanList banList
+    )
+    {
+        if (
+            banList.BannedAvatarAddresses.Count > 0
+            && PurgeStates.TryGetValue(banList, out var state)
+            && state.PurgedAt.TryGetValue(rankingKey.ToString(), out var purgedAt)
+            && DateTime.UtcNow - purgedAt < GuardPurgeInterval
+        )
+        {
+            return;
+        }
+
+        await RemoveBannedAvatarsAsync(rankingKey, banList);
+    }
+
+    private static readonly TimeSpan GuardPurgeInterval = TimeSpan.FromMinutes(1);
+
+    // Per ban list snapshot: its members as written in the rankings, built once, and when each
+    // ranking was last purged with it. Dropped with the snapshot.
+    private static readonly ConditionalWeakTable<ArenaBanList, BanListPurgeState> PurgeStates =
+        new();
+
+    private sealed class BanListPurgeState
+    {
+        public BanListPurgeState(ArenaBanList banList)
+        {
+            Members = banList
+                .BannedAvatarAddresses.Select(address =>
+                    (RedisValue)string.Format(ParticipantKeyFormat, address.ToHex().ToLower())
+                )
+                .ToArray();
+        }
+
+        public RedisValue[] Members { get; }
+
+        public ConcurrentDictionary<string, DateTime> PurgedAt { get; } = new();
     }
 }

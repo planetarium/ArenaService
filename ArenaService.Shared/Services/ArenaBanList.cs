@@ -75,9 +75,14 @@ public sealed class ArenaBanList : IArenaBanListSource
 
     public bool IsAgentBanned(Address agentAddress) => _agents.Contains(agentAddress);
 
-    /// <summary>Whether this list bans exactly the same agents and avatars as <paramref name="other"/>.</summary>
+    /// <summary>
+    /// Whether this list lists and bans exactly the same agents and avatars as
+    /// <paramref name="other"/>.
+    /// </summary>
     public bool SetEquals(ArenaBanList other) =>
-        _agents.SetEquals(other._agents) && _avatars.SetEquals(other._avatars);
+        _agents.SetEquals(other._agents)
+        && _listedAvatars.SetEquals(other._listedAvatars)
+        && _avatars.SetEquals(other._avatars);
 
     public bool IsAvatarBanned(Address avatarAddress) => _avatars.Contains(avatarAddress);
 
@@ -235,6 +240,7 @@ public sealed class ArenaBanListProvider : IArenaBanListSource
     private readonly ILogger<ArenaBanListProvider> _logger;
     private readonly SemaphoreSlim _refreshLock = new(1, 1);
     private ArenaBanListSnapshot _snapshot;
+    private int _consecutiveFailures;
 
     public ArenaBanListProvider(
         ArenaBanList configured,
@@ -275,12 +281,20 @@ public sealed class ArenaBanListProvider : IArenaBanListSource
             }
             catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
             {
-                _logger.LogError(
+                // Errors for the first failure and every tenth after it, so that a database
+                // that stays unreachable does not raise an error every refresh.
+                _consecutiveFailures++;
+                _logger.Log(
+                    _consecutiveFailures % 10 == 1 ? LogLevel.Error : LogLevel.Warning,
                     ex,
-                    "Failed to read the arena ban list from the database; keeping the last one"
+                    "Failed to read the arena ban list from the database ({Failures} in a row); "
+                        + "keeping the last one",
+                    _consecutiveFailures
                 );
                 return false;
             }
+
+            _consecutiveFailures = 0;
 
             var previous = Snapshot;
             var banList = new ArenaBanList(
@@ -343,23 +357,27 @@ public sealed class ArenaBanListRefresher : BackgroundService
 
     // Bounds the first read, so a database that does not answer delays startup at most this
     // long. The service then starts with the configured bans and keeps trying.
-    private static readonly TimeSpan StartupTimeout = TimeSpan.FromSeconds(15);
+    public static readonly TimeSpan DefaultStartupTimeout = TimeSpan.FromSeconds(15);
 
     private readonly ArenaBanListProvider _provider;
     private readonly IReadOnlyList<IArenaBanListObserver> _observers;
     private readonly ILogger<ArenaBanListRefresher> _logger;
 
+    private readonly TimeSpan _startupTimeout;
+
     public ArenaBanListRefresher(
         ArenaBanListProvider provider,
         IEnumerable<IArenaBanListObserver> observers,
         ILogger<ArenaBanListRefresher> logger,
-        TimeSpan interval
+        TimeSpan interval,
+        TimeSpan? startupTimeout = null
     )
     {
         _provider = provider;
         _observers = observers.ToList();
         _logger = logger;
         Interval = interval;
+        _startupTimeout = startupTimeout ?? DefaultStartupTimeout;
     }
 
     public TimeSpan Interval { get; }
@@ -367,17 +385,19 @@ public sealed class ArenaBanListRefresher : BackgroundService
     public override async Task StartAsync(CancellationToken cancellationToken)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(StartupTimeout);
+        timeout.CancelAfter(_startupTimeout);
         try
         {
             await _provider.RefreshAsync(timeout.Token);
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
+            // Whatever the database does, start: with the configured bans if it did not answer.
             _logger.LogError(
-                "Reading the arena ban list from the database took more than {Timeout}; "
-                    + "starting with the configured bans",
-                StartupTimeout
+                ex,
+                "Could not read the arena ban list from the database within {Timeout}; "
+                    + "starting with the bans read so far",
+                _startupTimeout
             );
         }
 
