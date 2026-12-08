@@ -43,7 +43,9 @@ public class BattleTxTracker : BackgroundService
                     var battleRepo = scope.ServiceProvider.GetRequiredService<IBattleRepository>();
                     var battleTokenValidator =
                         scope.ServiceProvider.GetRequiredService<BattleTokenValidator>();
-                    var banList = scope.ServiceProvider.GetRequiredService<ArenaBanList>();
+                    var banList = scope
+                        .ServiceProvider.GetRequiredService<IArenaBanListSource>()
+                        .Current;
 
                     await ProcessTransactionsAsync(
                         client,

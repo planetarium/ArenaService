@@ -81,7 +81,7 @@ public class Startup
                 }
             );
 
-        services.AddArenaBanList(Configuration);
+        AddArenaBan(services, Configuration);
 
         services
             .AddControllers(AddApiFilters)
@@ -275,11 +275,21 @@ public class Startup
         services
             .AddSingleton<BattleTxTracker>()
             .AddHostedService(provider => provider.GetRequiredService<BattleTxTracker>());
-        services.AddHostedService<ArenaBanRankingPurgeWorker>();
 
         services.AddHangfireServer();
         services.AddHealthChecks();
        
+    }
+
+    /// <summary>
+    /// The ban list (<see cref="ArenaBanList"/>, settings and database bans refreshed in the
+    /// background) and the purge of banned avatars from the rankings after each refresh
+    /// (<see cref="ArenaBanRankingPurger"/>).
+    /// </summary>
+    public static void AddArenaBan(IServiceCollection services, IConfiguration configuration)
+    {
+        services.AddArenaBanList(configuration);
+        services.AddSingleton<IArenaBanListObserver, ArenaBanRankingPurger>();
     }
 
     /// <summary>

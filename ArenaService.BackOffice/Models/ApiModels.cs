@@ -262,7 +262,83 @@ public class AddRefreshTicketPolicyRequest
 }
 
 /// <summary>
-/// Banned agent and avatar addresses as configured, lowercase with 0x. All avatars of a banned
-/// agent are banned as well.
+/// The ban list in force. <see cref="AgentAddresses"/> and <see cref="AvatarAddresses"/> are the
+/// banned addresses from the settings and the database together, lowercase with 0x; all
+/// avatars of a banned agent are banned as well. <see cref="Entries"/> tells where each ban
+/// comes from. <see cref="RefreshedAt"/> is when the database was last read, null if it could
+/// not be read since startup.
 /// </summary>
-public record BanListDto(List<string> AgentAddresses, List<string> AvatarAddresses);
+public record BanListDto(
+    List<string> AgentAddresses,
+    List<string> AvatarAddresses,
+    List<BanListEntryDto> Entries,
+    DateTimeOffset? RefreshedAt
+);
+
+/// <summary>
+/// One banned address. <see cref="Kind"/> is <c>agent</c> or <c>avatar</c>;
+/// <see cref="Sources"/> holds <c>config</c> (the ArenaBan settings, which the API cannot lift)
+/// and/or <c>db</c>. Reason, author and time are those of the database ban, if any.
+/// </summary>
+public record BanListEntryDto(
+    string Kind,
+    string Address,
+    List<string> Sources,
+    string? Reason,
+    string? CreatedBy,
+    DateTime? CreatedAt
+);
+
+/// <summary>
+/// Agents and/or avatars to ban. Addresses are 40 hexadecimal digits, with or without 0x, in
+/// any case. Banning an agent bans its avatar slots as well.
+/// </summary>
+public class AddBansRequest
+{
+    public List<string>? AgentAddresses { get; set; }
+    public List<string>? AvatarAddresses { get; set; }
+
+    [MaxLength(1000)]
+    public string? Reason { get; set; }
+
+    [MaxLength(200)]
+    public string? CreatedBy { get; set; }
+}
+
+/// <summary>Agents and/or avatars whose database bans to lift.</summary>
+public class RemoveBansRequest
+{
+    public List<string>? AgentAddresses { get; set; }
+    public List<string>? AvatarAddresses { get; set; }
+
+    [MaxLength(200)]
+    public string? RemovedBy { get; set; }
+}
+
+/// <summary>
+/// <see cref="Added"/> addresses were banned; <see cref="Skipped"/> were banned already (or
+/// listed twice).
+/// </summary>
+public record AddBansResultDto(
+    int Added,
+    int Skipped,
+    int AddedAgents,
+    int AddedAvatars,
+    int SkippedAgents,
+    int SkippedAvatars
+);
+
+/// <summary>
+/// <see cref="Removed"/> database bans were lifted. <see cref="NotBanned"/> addresses had no
+/// ban in the database or the settings. The addresses in <see cref="ConfigAgentAddresses"/> and
+/// <see cref="ConfigAvatarAddresses"/> are banned by the ArenaBan settings, which the API
+/// cannot change, so they stay banned until they are taken out of the settings.
+/// </summary>
+public record RemoveBansResultDto(
+    int Removed,
+    int NotBanned,
+    int RemovedAgents,
+    int RemovedAvatars,
+    List<string> ConfigAgentAddresses,
+    List<string> ConfigAvatarAddresses
+);

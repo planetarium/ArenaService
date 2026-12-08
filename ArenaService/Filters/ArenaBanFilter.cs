@@ -18,10 +18,10 @@ public class ArenaBanFilter : IAuthorizationFilter
 {
     public const string BannedMessage = "BANNED";
 
-    private readonly ArenaBanList _banList;
+    private readonly IArenaBanListSource _banList;
     private readonly ILogger<ArenaBanFilter> _logger;
 
-    public ArenaBanFilter(ArenaBanList banList, ILogger<ArenaBanFilter> logger)
+    public ArenaBanFilter(IArenaBanListSource banList, ILogger<ArenaBanFilter> logger)
     {
         _banList = banList;
         _logger = logger;
@@ -29,7 +29,8 @@ public class ArenaBanFilter : IAuthorizationFilter
 
     public void OnAuthorization(AuthorizationFilterContext context)
     {
-        if (_banList.IsEmpty)
+        var banList = _banList.Current;
+        if (banList.IsEmpty)
         {
             return;
         }
@@ -57,7 +58,7 @@ public class ArenaBanFilter : IAuthorizationFilter
             }
         }
 
-        if (_banList.FindBanned(agents, avatars) is not { } banned)
+        if (banList.FindBanned(agents, avatars) is not { } banned)
         {
             return;
         }

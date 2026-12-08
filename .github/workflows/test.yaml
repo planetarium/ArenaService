@@ -24,7 +24,7 @@ jobs:
       - run: dotnet test ${{ matrix.project }}
 
   integration:
-    name: 'Integration tests (ticket purchases, PostgreSQL)'
+    name: 'Integration tests (ticket purchases, bans, PostgreSQL)'
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -53,4 +53,4 @@ jobs:
       # The Redis ranking tests in the same project need a Redis server and are not run here.
       - run: >-
           dotnet test ArenaService.IntegrationTests
-          --filter "FullyQualifiedName~ArenaService.IntegrationTests.Processors|FullyQualifiedName~ArenaService.IntegrationTests.Migrations"
+          --filter "FullyQualifiedName~ArenaService.IntegrationTests.Processors|FullyQualifiedName~ArenaService.IntegrationTests.Migrations|FullyQualifiedName~ArenaService.IntegrationTests.Bans"

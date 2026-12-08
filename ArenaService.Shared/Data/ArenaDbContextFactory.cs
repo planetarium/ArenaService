@@ -42,7 +42,8 @@ public class ArenaDbContextFactory : IDesignTimeDbContextFactory<ArenaDbContext>
             RefreshTicketUsageLogs = null!,
             Battles = null!,
             AvailableOpponents = null!,
-            UsedTicketPurchaseTxs = null!
+            UsedTicketPurchaseTxs = null!,
+            ArenaBans = null!
         };
     }
 } 

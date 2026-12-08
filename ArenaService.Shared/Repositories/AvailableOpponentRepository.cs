@@ -44,14 +44,17 @@ public interface IAvailableOpponentRepository
 public class AvailableOpponentRepository : IAvailableOpponentRepository
 {
     private readonly ArenaDbContext _context;
-    private readonly ArenaBanList _banList;
+    private readonly IArenaBanListSource _banList;
 
     /// <summary>
     /// Opponents that are banned (<paramref name="banList"/>) are left out of
     /// <see cref="GetAvailableOpponents"/> and <see cref="GetAvailableOpponent"/>, so they are
     /// neither shown nor fought, even if they were picked before the ban.
     /// </summary>
-    public AvailableOpponentRepository(ArenaDbContext context, ArenaBanList? banList = null)
+    public AvailableOpponentRepository(
+        ArenaDbContext context,
+        IArenaBanListSource? banList = null
+    )
     {
         _context = context;
         _banList = banList ?? ArenaBanList.Empty;
@@ -64,8 +67,9 @@ public class AvailableOpponentRepository : IAvailableOpponentRepository
     )
     {
         var availableOpponents = await GetActiveOpponentsAsync(avatarAddress, roundId, includeQuery);
+        var banList = _banList.Current;
         return availableOpponents
-            .Where(ao => !_banList.IsAvatarBanned(ao.OpponentAvatarAddress))
+            .Where(ao => !banList.IsAvatarBanned(ao.OpponentAvatarAddress))
             .ToList();
     }
 
@@ -104,7 +108,7 @@ public class AvailableOpponentRepository : IAvailableOpponentRepository
             query = includeQuery(query);
         }
 
-        if (_banList.IsAvatarBanned(opponentAvatarAddress))
+        if (_banList.Current.IsAvatarBanned(opponentAvatarAddress))
         {
             return null;
         }

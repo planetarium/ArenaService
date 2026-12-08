@@ -29,6 +29,29 @@ https://{network}-arena.9c.gg/swagger/index.html
 While it is recommended to interact with the service via a client, Swagger UI is available for convenience.
 Outside the Development environment Swagger is off unless `Swagger__Enabled=true` is set.
 
+# Operator Ban List
+
+Operators can keep agents and avatars out of the arena. Banning an agent bans its three avatar slots. A banned party is refused by the API (403 `BANNED`), its battles are not scored, and it is left out of rankings, available opponents, the leaderboard and the settlement CSVs.
+
+The ban list in force is the union of two sources, which arena service and the back office both read:
+
+- **Settings** (read only at runtime): `ArenaBan__AgentAddresses` and `ArenaBan__AvatarAddresses`, each a comma separated list or a configuration array (`ArenaBan__AgentAddresses__0`, ...). Case and a `0x` prefix do not matter; an entry that is not an address stops the service at startup. Changing them needs a restart.
+- **Database** (`arena_bans` table): managed through the back office API below, no restart needed. Each process keeps an in-memory copy and reads the table again every `ArenaBan__RefreshSeconds` (default `60`). If a read fails, the last list is kept. Arena service removes newly banned avatars from the Redis rankings after the refresh that finds them.
+
+Back office API (API key in the `X-API-Key` header):
+
+| Method | Path | Body | Result |
+| --- | --- | --- | --- |
+| `GET` | `/api/ban-list` | | `agentAddresses`, `avatarAddresses` (both sources), `entries` (kind, address, `sources`: `config` / `db`, reason, createdBy, createdAt), `refreshedAt` |
+| `POST` | `/api/ban-list` | `{ "agentAddresses": [...], "avatarAddresses": [...], "reason": "...", "createdBy": "..." }` | `added`, `skipped` (already banned or listed twice), per kind |
+| `POST` | `/api/ban-list/remove` | `{ "agentAddresses": [...], "avatarAddresses": [...], "removedBy": "..." }` | `removed`, `notBanned`, and the addresses that are banned by the settings (`configAgentAddresses`, `configAvatarAddresses`), which the API cannot lift |
+
+Up to 10,000 addresses can be sent at once. If any entry is not an address, nothing is changed and the response lists the invalid entries. Lifting a ban keeps its row (`removed_at`, `removed_by`); banning the address again reactivates it with the new reason and author.
+
+- `createdBy` / `removedBy` are free text supplied by the caller (all callers share the API key), kept as a note of who asked.
+- Lifting a ban does not put the avatar back into the rankings it was removed from: it ranks again from its next battle, or when the ranking cache is rebuilt from the back office.
+- The `arena_bans` table comes with a migration, which has to be applied before deploying a version that reads it. Migrations are not applied automatically (see `CONTRIBUTING.md`, *Database Migration*). Without the table both services still start with the configured bans and log failed reads.
+
 # Contribution
 
 We welcome contributions to **Arena Service**! 🎉  

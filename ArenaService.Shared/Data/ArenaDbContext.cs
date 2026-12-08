@@ -31,6 +31,7 @@ public class ArenaDbContext : DbContext
     public required DbSet<Battle> Battles { get; set; }
     public required DbSet<AvailableOpponent> AvailableOpponents { get; set; }
     public required DbSet<UsedTicketPurchaseTx> UsedTicketPurchaseTxs { get; set; }
+    public required DbSet<ArenaBan> ArenaBans { get; set; }
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -207,5 +208,12 @@ public class ArenaDbContext : DbContext
             .HasOne(u => u.Clan)
             .WithMany(c => c.Users)
             .HasForeignKey(u => u.ClanId);
+
+        modelBuilder
+            .Entity<ArenaBan>()
+            .Property(b => b.Address)
+            .HasConversion(new AddressConverter());
+
+        modelBuilder.Entity<ArenaBan>().HasIndex(b => new { b.Kind, b.Address }).IsUnique();
     }
 }
