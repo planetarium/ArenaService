@@ -67,9 +67,13 @@ Arena Service is licensed under **AGPL-3.0**. However, the **logo** and other br
 ## Database migrations
 
 The API (`ArenaService`) applies pending EF Core migrations when it starts, before its background workers run.
-The work is done under a PostgreSQL advisory lock, so pods that start together apply each migration once; a
-failed migration stops the new pod from starting, and with a rolling update the old pods keep serving.
-The back office shares the database and never migrates.
+The work is done under a PostgreSQL advisory lock, so pods that start together apply each migration once (a pod
+waits up to 15 minutes for another pod's migration; each migration command may run up to 10 minutes). A failed
+migration stops the new pod from starting; give the deployment a readiness probe on `/ping` so that a rolling
+update keeps the old pods serving meanwhile. Because old pods and the back office keep running against the new
+schema, and rolling back an image does not roll back the schema, migrations must stay backwards compatible
+(add, don't drop or rename). The API now needs the database to start. The back office shares the database and
+never migrates.
 
 Set `Database__MigrateOnStartup=false` to turn this off (for example when a migration must be applied by hand
 first, such as a long-running change on a large table), and apply it with
