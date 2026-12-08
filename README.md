@@ -50,7 +50,7 @@ Up to 10,000 addresses can be sent at once. If any entry is not an address, noth
 
 - `createdBy` / `removedBy` are free text supplied by the caller (all callers share the API key), kept as a note of who asked.
 - Lifting a ban does not put the avatar back into the rankings it was removed from: it ranks again from its next battle, or when the ranking cache is rebuilt from the back office.
-- The `arena_bans` table comes with a migration, which has to be applied before deploying a version that reads it. Migrations are not applied automatically (see `CONTRIBUTING.md`, *Database Migration*). Without the table both services still start with the configured bans and log failed reads.
+- The `arena_bans` table comes with a migration. The API applies pending migrations itself when it starts (see *Database migrations* below).
 
 # Contribution
 
@@ -63,3 +63,15 @@ If you have **suggestions or feedback**, please visit our [Discussions](https://
 # License
 
 Arena Service is licensed under **AGPL-3.0**. However, the **logo** and other branding elements are not covered under AGPL-3.0, as they are Planetarium's assets.
+
+## Database migrations
+
+The API (`ArenaService`) applies pending EF Core migrations when it starts, before its background workers run.
+The work is done under a PostgreSQL advisory lock, so pods that start together apply each migration once; a
+failed migration stops the new pod from starting, and with a rolling update the old pods keep serving.
+The back office shares the database and never migrates.
+
+Set `Database__MigrateOnStartup=false` to turn this off (for example when a migration must be applied by hand
+first, such as a long-running change on a large table), and apply it with
+`dotnet ef database update --project ArenaService.Shared --startup-project ArenaService`.
+
