@@ -99,7 +99,7 @@ Example:
 
 ### Database Migration
 
-Before running the service, **migrate the database**:
+The API applies pending migrations when it starts (`Database__MigrateOnStartup`, on by default — see README *Database migrations*). To migrate by hand, for example for the back office alone or with the option turned off:
 
 ```sh
 ASPNETCORE_ENVIRONMENT=Local dotnet ef database update --project ArenaService.Shared --startup-project ArenaService
