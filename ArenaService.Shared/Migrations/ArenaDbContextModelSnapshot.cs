@@ -229,6 +229,9 @@ namespace ArenaService.Shared.Migrations
                     b.HasIndex("SeasonId")
                         .HasDatabaseName("ix_battles_season_id");
 
+                    b.HasIndex("TxId")
+                        .HasDatabaseName("ix_battles_tx_id");
+
                     b.HasIndex("AvatarAddress", "SeasonId")
                         .HasDatabaseName("ix_battles_avatar_address_season_id");
 
